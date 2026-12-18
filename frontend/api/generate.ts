@@ -510,9 +510,12 @@ export async function generate(
       if (questions.length && (!best || questions.length > best.questions.length)) {
         best = { questions, provider: provider.name, model: provider.model };
       }
+      if (!questions.length) console.warn(`[generate] ${provider.name}/${provider.model} returned no usable questions (${reply.length} chars)`);
       if (questions.length >= enough) break;
-    } catch {
-      // Try the next provider. Upstream details are intentionally not exposed.
+    } catch (err) {
+      // Try the next provider. Upstream details stay in server logs only.
+      const e = err as { status?: number; name?: string; message?: string };
+      console.warn(`[generate] ${provider.name}/${provider.model} failed: ${e.status ?? e.name ?? 'error'} ${String(e.message ?? '').slice(0, 120)}`);
     } finally {
       clearTimeout(timer);
     }
