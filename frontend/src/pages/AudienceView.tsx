@@ -1,443 +1,509 @@
-import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
-import { useQuizSocket } from '@/hooks/useQuizSocket';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { AlarmClock, ArrowRight, CheckCircle2, Dices, Flame, Home, Hourglass, Lightbulb, LogOut, SearchX, ServerCog, Users, XCircle } from 'lucide-react';
+import { toast } from 'sonner';
+import { AppShell } from '@/components/layout/AppShell';
+import { SoundToggle, useSoundSetting } from '@/components/layout/SoundToggle';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Users, Clock, Trophy, CheckCircle } from 'lucide-react';
-import { Progress } from '@/components/ui/progress';
-import { useEffect, useState } from 'react';
+import { Input } from '@/components/ui/input';
+import { AnswerButton, type AnswerState } from '@/components/quiz/AnswerButton';
+import { ConnectionBanner } from '@/components/quiz/ConnectionBanner';
+import { CountdownRing } from '@/components/quiz/CountdownRing';
+import { Leaderboard } from '@/components/quiz/Leaderboard';
+import { PlayerAvatar } from '@/components/quiz/PlayerAvatar';
+import { Podium } from '@/components/quiz/Podium';
+import { ResultsBars } from '@/components/quiz/ResultsBars';
+import { ServerStatus } from '@/components/quiz/ServerStatus';
+import { Spinner, StatusScreen } from '@/components/quiz/StatusScreen';
+import { useQuizSocket } from '@/hooks/useQuizSocket';
+import { sessionExists } from '@/lib/api';
+import { cleanNickname, MAX_NICKNAME_CHARS, normalizeCode, suggestNickname } from '@/lib/quiz';
+import { playSound } from '@/lib/sound';
+import { celebrate } from '@/lib/ui-confetti';
+import { formatNumber, ordinal } from '@/lib/ui-format';
+import { cn } from '@/lib/utils';
 
-const AudienceView = () => {
-  const { sessionCode } = useParams<{ sessionCode: string }>();
-  const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
-  const nickname = searchParams.get('nickname') || 'Anonymous';
-  const { state, isConnected, error, joinError, vote } = useQuizSocket(sessionCode!, nickname);
-  const [hasVoted, setHasVoted] = useState(false);
-  const [selectedOption, setSelectedOption] = useState<string | null>(null);
-  const [timeLeft, setTimeLeft] = useState<number | null>(null);
+const NICK_MAX = MAX_NICKNAME_CHARS;
+const nickKey = (code: string) => `ql:nick:${code}`;
 
-  // Handle join errors - redirect to home
-  useEffect(() => {
-    if (joinError) {
-      alert(joinError);
-      navigate('/');
-    }
-  }, [joinError, navigate]);
+function readNick(code: string): string | null {
+  try {
+    return localStorage.getItem(nickKey(code));
+  } catch {
+    return null;
+  }
+}
 
-  // Reset voting state when question changes
-  useEffect(() => {
-    setHasVoted(false);
-    setSelectedOption(null);
-  }, [state?.question_index]);
+const Player = () => {
+  const { sessionCode = '' } = useParams<{ sessionCode: string }>();
+  const code = normalizeCode(sessionCode);
+  const [params] = useSearchParams();
+  const [nickname, setNickname] = useState<string | null>(() => readNick(code) || cleanNickname(params.get('nickname') ?? '').slice(0, NICK_MAX) || null);
+  const [nickError, setNickError] = useState<string | null>(null);
 
-  // Timer countdown effect
-  useEffect(() => {
-    if (state?.state === 'QUESTION' && state.timer) {
-      setTimeLeft(state.timer);
-      const interval = setInterval(() => {
-        setTimeLeft((prev) => {
-          if (prev === null || prev <= 1) {
-            clearInterval(interval);
-            return 0;
+  if (code.length !== 4) {
+    return (
+      <AppShell>
+        <StatusScreen icon={<SearchX />} tone="danger" title="That code doesn’t look right" description="Game codes are 4 letters, like ABCD.">
+          <Button asChild size="lg">
+            <Link to="/join">Enter a code</Link>
+          </Button>
+        </StatusScreen>
+      </AppShell>
+    );
+  }
+
+  if (!nickname) {
+    return (
+      <NicknameStep
+        code={code}
+        error={nickError}
+        onJoin={(n) => {
+          try {
+            localStorage.setItem(nickKey(code), n);
+          } catch {
+            /* ignore */
           }
-          return prev - 1;
-        });
-      }, 1000);
+          setNickError(null);
+          setNickname(n);
+        }}
+      />
+    );
+  }
 
-      return () => clearInterval(interval);
-    }
-  }, [state?.state, state?.timer, state?.question_index]);
+  return (
+    <PlayerGame
+      key={nickname}
+      code={code}
+      nickname={nickname}
+      onLeave={(err) => {
+        try {
+          localStorage.removeItem(nickKey(code));
+        } catch {
+          /* ignore */
+        }
+        setNickError(err ?? null);
+        setNickname(null);
+      }}
+    />
+  );
+};
 
-  const handleVote = (option: string) => {
-    if (!hasVoted) {
-      vote(option);
-      setHasVoted(true);
-      setSelectedOption(option);
+/* ------------------------------------------------------------------ */
+
+function NicknameStep({ code, error, onJoin }: { code: string; error: string | null; onJoin: (n: string) => void }) {
+  const [name, setName] = useState('');
+  const [exists, setExists] = useState<boolean | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    sessionExists(code)
+      .then((ok) => alive && setExists(ok))
+      .catch(() => alive && setExists(true));
+    return () => {
+      alive = false;
+    };
+  }, [code]);
+
+  useEffect(() => {
+    if (error) inputRef.current?.focus();
+  }, [error]);
+
+  if (exists === false) {
+    return (
+      <AppShell>
+        <StatusScreen icon={<SearchX />} tone="danger" title={`No game with code ${code}`} description="Check the code on the host’s screen. Games end when the host closes them.">
+          <Button asChild size="lg">
+            <Link to="/join">Try another code</Link>
+          </Button>
+        </StatusScreen>
+      </AppShell>
+    );
+  }
+
+  const trimmed = cleanNickname(name);
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trimmed) return;
+    onJoin(trimmed.slice(0, NICK_MAX));
+  };
+
+  return (
+    <AppShell hideFooter>
+      <section className="container flex min-h-[calc(100dvh-4rem)] max-w-md flex-col justify-center py-10">
+        <div className="text-center animate-rise">
+          <span className="inline-flex items-center gap-2 rounded-full border bg-card/70 px-3 py-1 text-sm font-semibold">
+            Game <span className="ql-code text-primary">{code}</span>
+          </span>
+          <div className="mt-8 flex justify-center">
+            <PlayerAvatar name={trimmed || '?'} size="xl" className="animate-pop" key={trimmed.slice(0, 2)} />
+          </div>
+          <h1 className="mt-6 text-3xl font-extrabold">Pick a nickname</h1>
+          <p className="mt-1 text-muted-foreground">This is how you’ll appear on the leaderboard.</p>
+        </div>
+        <form onSubmit={submit} className="mt-8 space-y-4 animate-rise">
+          <div>
+            <label htmlFor="nickname" className="sr-only">
+              Nickname
+            </label>
+            <div className="flex gap-2">
+              <Input
+                ref={inputRef}
+                id="nickname"
+                value={name}
+                onChange={(e) => setName(e.target.value.slice(0, NICK_MAX))}
+                placeholder="e.g. QuizWizard"
+                autoFocus
+                autoComplete="nickname"
+                enterKeyHint="go"
+                aria-invalid={!!error || undefined}
+                aria-describedby={error ? 'nick-error' : 'nick-help'}
+                className={cn('h-14 rounded-2xl text-lg font-semibold', error && 'border-destructive')}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="h-14 w-14 shrink-0 rounded-2xl"
+                onClick={() => setName(suggestNickname().slice(0, NICK_MAX))}
+                aria-label="Suggest a random nickname"
+                title="Random nickname"
+              >
+                <Dices className="!h-6 !w-6" />
+              </Button>
+            </div>
+            {error ? (
+              <p id="nick-error" className="mt-2 text-sm font-medium text-destructive" role="alert">
+                {error}
+              </p>
+            ) : (
+              <p id="nick-help" className="mt-2 text-right text-xs text-muted-foreground tabular">
+                {name.length}/{NICK_MAX}
+              </p>
+            )}
+          </div>
+          <Button type="submit" size="xl" className="w-full" disabled={!trimmed}>
+            Join game <ArrowRight />
+          </Button>
+        </form>
+        <div className="mt-8 flex justify-center">
+          <ServerStatus hideWhenReady />
+        </div>
+      </section>
+    </AppShell>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+
+function PlayerGame({ code, nickname, onLeave }: { code: string; nickname: string; onLeave: (error?: string) => void }) {
+  const q = useQuizSocket(code, { nickname, role: 'player' });
+  const sound = useSoundSetting();
+  const navigate = useNavigate();
+  const { raw, phase, status, joinError, error } = q;
+
+  useEffect(() => {
+    if (joinError) onLeave(joinError);
+  }, [joinError, onLeave]);
+
+  useEffect(() => {
+    if (error && raw) toast.error(error);
+  }, [error, raw]);
+
+  const myEntry = useMemo(() => q.players.find((p) => p.nickname === nickname) ?? null, [q.players, nickname]);
+  const score = q.me?.score ?? myEntry?.score ?? 0;
+  const rank = q.me?.rank ?? myEntry?.rank ?? null;
+  const streak = q.me?.streak ?? 0;
+  const playerCount = raw?.audience_count ?? q.players.length;
+
+  const actions = (
+    <>
+      <span className="hidden items-center gap-2 rounded-full border bg-card/70 px-3 py-1 text-sm font-semibold sm:inline-flex">
+        <PlayerAvatar name={nickname} size="sm" className="-ml-2 h-6 w-6 text-[10px]" />
+        <span className="max-w-[9rem] truncate">{nickname}</span>
+      </span>
+      <span className="ql-code rounded-full border bg-card/70 px-3 py-1 text-sm">{code}</span>
+      <SoundToggle on={sound.on} onToggle={sound.toggle} />
+    </>
+  );
+
+  let body: React.ReactNode;
+  if (status === 'not_found') {
+    body = (
+      <StatusScreen icon={<SearchX />} tone="danger" title={`Game ${code} has ended`} description="The host closed this game or the code is wrong.">
+        <Button size="lg" onClick={() => onLeave()}>Change nickname</Button>
+        <Button size="lg" variant="outline" onClick={() => navigate('/join')}>Enter another code</Button>
+      </StatusScreen>
+    );
+  } else if (!raw || !phase) {
+    body =
+      status === 'waking' ? (
+        <StatusScreen
+          icon={<ServerCog />}
+          title="Waking up the game server"
+          description={<>The server sleeps when nobody is playing. It usually wakes in 20 to 60 seconds. Keep this page open and you’ll join automatically.{error && <span className="mt-2 block font-medium text-warning">{error}</span>}</>}
+        >
+          <Spinner className="h-6 w-6 text-primary" />
+        </StatusScreen>
+      ) : status === 'closed' || status === 'reconnecting' ? (
+        <StatusScreen icon={<ServerCog />} title="Can’t reach the game" description={error || 'Check your connection. We’ll keep trying.'}>
+          <Button size="lg" onClick={q.reconnect}>Try again</Button>
+          <Button size="lg" variant="outline" onClick={() => onLeave()}>Change nickname</Button>
+        </StatusScreen>
+      ) : (
+        <StatusScreen icon={<Spinner className="h-8 w-8" />} title={`Joining as ${nickname}…`} description="Connecting to the game." />
+      );
+  } else if (phase === 'LOBBY') {
+    body = <Lobby nickname={nickname} count={playerCount} others={q.players.filter((p) => p.nickname !== nickname).map((p) => p.nickname)} onLeave={() => onLeave()} quizName={raw.quiz_name} />;
+  } else if (phase === 'QUESTION') {
+    body = <QuestionScreen q={q} score={score} rank={rank} />;
+  } else if (phase === 'RESULTS') {
+    body = <RoundResult q={q} score={score} rank={rank} streak={streak} nickname={nickname} soundOn={sound.on} />;
+  } else {
+    body = <Finished nickname={nickname} score={score} rank={rank} entries={q.leaderboard} soundOn={sound.on} />;
+  }
+
+  return (
+    <AppShell minimal hideFooter actions={actions}>
+      <ConnectionBanner status={status} onRetry={q.reconnect} />
+      <div className="container max-w-2xl px-4 pb-safe pt-4 sm:pt-8">{body}</div>
+    </AppShell>
+  );
+}
+
+type Socket = ReturnType<typeof useQuizSocket>;
+
+function Lobby({ nickname, count, others, onLeave, quizName }: { nickname: string; count: number; others: string[]; onLeave: () => void; quizName?: string }) {
+  return (
+    <div className="flex min-h-[calc(100dvh-7rem)] flex-col items-center justify-center py-8 text-center">
+      <div className="relative">
+        <span className="absolute inset-0 -z-10 animate-ping rounded-full bg-primary/25 [animation-duration:2.4s]" aria-hidden />
+        <PlayerAvatar name={nickname} size="xl" className="animate-pop" />
+      </div>
+      <h1 className="mt-6 text-3xl font-extrabold animate-rise sm:text-4xl">You’re in, {nickname}!</h1>
+      {quizName && <p className="mt-2 font-semibold text-primary">{quizName}</p>}
+      <p className="mt-3 max-w-sm text-muted-foreground">See your name on the host’s screen? Get ready, the first question is coming up.</p>
+      <div className="mt-6 inline-flex items-center gap-2 rounded-full border bg-card/70 px-4 py-2 text-sm font-semibold" aria-live="polite">
+        <Users className="h-4 w-4 text-primary" />
+        <span className="tabular">{count}</span> {count === 1 ? 'player' : 'players'} in the lobby
+      </div>
+      {others.length > 0 && (
+        <ul className="mt-6 flex max-w-md flex-wrap justify-center gap-2" aria-label="Other players">
+          {others.slice(0, 24).map((n) => (
+            <li key={n} className="inline-flex items-center gap-2 rounded-full border bg-card/60 py-1 pl-1 pr-3 text-sm animate-pop">
+              <PlayerAvatar name={n} size="sm" className="h-6 w-6 text-[10px]" />
+              <span className="max-w-[8rem] truncate">{n}</span>
+            </li>
+          ))}
+          {others.length > 24 && <li className="rounded-full border px-3 py-1 text-sm text-muted-foreground">+{others.length - 24} more</li>}
+        </ul>
+      )}
+      <Button variant="ghost" size="sm" className="mt-10 text-muted-foreground" onClick={onLeave}>
+        <LogOut /> Change nickname
+      </Button>
+    </div>
+  );
+}
+
+function QuestionHeader({ q, score, rank }: { q: Socket; score: number; rank: number | null }) {
+  const question = q.question!;
+  return (
+    <div className="flex items-center gap-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold text-muted-foreground">
+          Question <span className="text-foreground tabular">{question.index + 1}</span> of <span className="tabular">{question.total}</span>
+        </p>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${((question.index + 1) / Math.max(1, question.total)) * 100}%` }} />
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground tabular">
+          {formatNumber(score)} pts{rank ? ` · ${ordinal(rank)}` : ''}
+        </p>
+      </div>
+      <CountdownRing seconds={q.secondsLeft} total={question.timer || 30} size={64} />
+    </div>
+  );
+}
+
+function QuestionScreen({ q, score, rank }: { q: Socket; score: number; rank: number | null }) {
+  const question = q.question;
+  const lastTick = useRef<number | null>(null);
+
+  useEffect(() => {
+    const s = q.secondsLeft;
+    if (s === null || q.myAnswer || s === lastTick.current) return;
+    lastTick.current = s;
+    if (s > 0 && s <= 5) playSound('urgent');
+  }, [q.secondsLeft, q.myAnswer]);
+
+  if (!question) {
+    return <StatusScreen icon={<Spinner className="h-8 w-8" />} title="Loading question…" />;
+  }
+
+  const timeUp = q.secondsLeft === 0 && !q.myAnswer;
+
+  const vote = (opt: string) => {
+    if (q.myAnswer || timeUp) return;
+    q.vote(opt);
+    playSound('tap');
+    try {
+      navigator.vibrate?.(30);
+    } catch {
+      /* ignore */
     }
   };
 
-  if (!sessionCode) {
-    return <div className="min-h-screen flex items-center justify-center bg-red-50">
-      <p className="text-red-600">Invalid session code</p>
-    </div>;
-  }
+  return (
+    <div className="space-y-5 animate-rise" key={question.index}>
+      <QuestionHeader q={q} score={score} rank={rank} />
+      <h1 className="text-balance text-2xl font-extrabold leading-tight sm:text-3xl">{question.text}</h1>
 
-  if (error) {
-    return <div className="min-h-screen flex items-center justify-center bg-red-50 p-4">
-      <Card className="w-full max-w-md">
-        <CardContent className="pt-6">
-          <p className="text-red-600 text-center">{error}</p>
-        </CardContent>
-      </Card>
-    </div>;
-  }
-
-  if (!isConnected || !state) {
-    return <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-600 to-blue-600">
-      <div className="text-center text-white">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-white mx-auto mb-4"></div>
-        <p>Joining quiz session...</p>
-      </div>
-    </div>;
-  }
-
-  const myScore = state.players[nickname]?.score || 0;
-  const myRank = Object.entries(state.players)
-    .sort(([,a], [,b]) => b.score - a.score)
-    .findIndex(([player]) => player === nickname) + 1;
-
-  const renderLobby = () => (
-    <div className="space-y-6">
-      <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-        <CardHeader className="text-center">
-          <CardTitle className="text-2xl text-white mb-2">Welcome, {nickname}!</CardTitle>
-          <div className="flex flex-col items-center space-y-2">
-            <Badge className="bg-gradient-to-r from-green-400 to-blue-500 text-white px-4 py-2">
-              Session: {sessionCode}
-            </Badge>
-            <Badge variant="outline" className="border-white/50 text-white px-4 py-2">
-              <Users className="w-4 h-4 mr-2" />
-              {state.audience_count} players connected
-            </Badge>
+      {q.myAnswer ? (
+        <div className="space-y-4">
+          <AnswerButton index={Math.max(0, question.options.indexOf(q.myAnswer))} text={q.myAnswer} state="selected" asTile />
+          <div className="ql-card flex flex-col items-center gap-2 p-6 text-center animate-pop" role="status" aria-live="polite">
+            <CheckCircle2 className="h-10 w-10 text-success" />
+            <p className="font-display text-xl font-bold">Locked in!</p>
+            <p className="text-sm text-muted-foreground">
+              {q.answeredCount !== null ? (
+                <>
+                  <span className="font-semibold text-foreground tabular">{q.answeredCount}</span> answered so far. Waiting for the rest…
+                </>
+              ) : (
+                'Waiting for the host to reveal the answer…'
+              )}
+            </p>
           </div>
-        </CardHeader>
-      </Card>
-
-      <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-        <CardContent className="pt-6">
-          <div className="text-center text-white">
-            <div className="animate-pulse mb-4">
-              <div className="w-16 h-16 bg-white/20 rounded-full mx-auto mb-4 flex items-center justify-center">
-                <Clock className="w-8 h-8" />
-              </div>
-            </div>
-            <h3 className="text-xl font-semibold mb-2">Waiting for the quiz to start...</h3>
-            <p className="text-purple-200">The presenter will start the quiz shortly. Get ready!</p>
-          </div>
-        </CardContent>
-      </Card>
-
-      {Object.keys(state.players).length > 1 && (
-        <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-          <CardHeader>
-            <CardTitle className="text-white text-center">Other Players</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 gap-2">
-              {Object.keys(state.players)
-                .filter(player => player !== nickname)
-                .map((player) => (
-                  <div key={player} className="bg-white/20 rounded-lg p-2 text-center">
-                    <p className="text-white text-sm font-medium">{player}</p>
-                  </div>
-                ))}
-            </div>
-          </CardContent>
-        </Card>
+        </div>
+      ) : timeUp ? (
+        <div className="ql-card flex flex-col items-center gap-2 p-8 text-center animate-pop" role="status">
+          <AlarmClock className="h-10 w-10 text-warning" />
+          <p className="font-display text-xl font-bold">Time’s up!</p>
+          <p className="text-sm text-muted-foreground">Hang tight, the answer is coming.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" role="group" aria-label="Answers">
+          {question.options.map((opt, i) => (
+            <AnswerButton key={i} index={i} text={opt} onSelect={() => vote(opt)} className="animate-rise" />
+          ))}
+        </div>
       )}
     </div>
   );
+}
 
-  const renderQuestion = () => (
-    <div className="space-y-6">
-      {/* Header with progress and timer */}
-      <div className="flex items-center justify-between">
-        <Badge variant="outline" className="border-white/50 text-white px-3 py-1">
-          Question {(state.question_index || 0) + 1} of {state.total_questions}
-        </Badge>
-        {timeLeft !== null && (
-          <div className="flex items-center space-x-2">
-            <Clock className="w-4 h-4 text-white" />
-            <div className={`text-white font-mono text-lg ${timeLeft <= 5 ? 'text-red-300 animate-pulse' : ''}`}>
-              {timeLeft}s
-            </div>
-          </div>
+function RoundResult({ q, score, rank, streak, nickname, soundOn }: { q: Socket; score: number; rank: number | null; streak: number; nickname: string; soundOn: boolean }) {
+  const res = q.myResult;
+  const answered = !!res?.answer;
+  const correct = !!res?.correct;
+  const played = useRef(false);
+
+  useEffect(() => {
+    if (played.current || !soundOn) return;
+    played.current = true;
+    playSound(correct ? 'correct' : 'wrong');
+  }, [correct, soundOn]);
+
+  const options = q.question?.options ?? q.raw?.options ?? [];
+  const results = q.results;
+
+  return (
+    <div className="space-y-5 animate-rise">
+      <div
+        className={cn(
+          'relative overflow-hidden rounded-3xl p-6 text-center shadow-lg animate-pop sm:p-8',
+          correct ? 'bg-success text-success-foreground' : answered ? 'bg-destructive text-destructive-foreground' : 'bg-secondary text-secondary-foreground',
+        )}
+        role="status"
+        aria-live="polite"
+      >
+        <div className="flex justify-center">
+          {correct ? <CheckCircle2 className="h-14 w-14" /> : answered ? <XCircle className="h-14 w-14" /> : <Hourglass className="h-14 w-14" />}
+        </div>
+        <h1 className="mt-3 text-3xl font-extrabold sm:text-4xl">{correct ? 'Correct!' : answered ? 'Not this time' : 'No answer'}</h1>
+        <p className="mt-2 font-display text-2xl font-bold tabular">{correct && res ? `+${formatNumber(res.points)} pts` : '+0 pts'}</p>
+        {correct && streak >= 2 && (
+          <p className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-black/15 px-3 py-1 text-sm font-bold">
+            <Flame className="h-4 w-4" /> {streak} in a row
+          </p>
         )}
       </div>
 
-      <Progress 
-        value={((state.question_index || 0) + 1) / (state.total_questions || 1) * 100} 
-        className="h-2 bg-white/20" 
-      />
-
-      {/* Question */}
-      <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-        <CardHeader>
-          <CardTitle className="text-xl text-white text-center">
-            {state.question}
-          </CardTitle>
-        </CardHeader>
-      </Card>
-
-      {/* Answer Options */}
-      <div className="grid grid-cols-1 gap-4">
-        {state.options?.map((option, index) => {
-          const isSelected = selectedOption === option;
-          const isDisabled = hasVoted;
-          
-          return (
-            <Button
-              key={index}
-              onClick={() => handleVote(option)}
-              disabled={isDisabled}
-              className={`
-                h-auto p-6 text-left text-wrap relative transition-all duration-300 transform
-                ${isSelected 
-                  ? 'bg-gradient-to-r from-green-500 to-green-600 text-white scale-105 shadow-lg' 
-                  : isDisabled
-                    ? 'bg-white/10 text-white/50 cursor-not-allowed'
-                    : 'bg-white/20 hover:bg-white/30 text-white hover:scale-105'
-                }
-                ${!isDisabled ? 'hover:shadow-lg' : ''}
-              `}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-lg font-medium">{option}</span>
-                {isSelected && (
-                  <CheckCircle className="w-6 h-6 ml-2" />
-                )}
-              </div>
-            </Button>
-          );
-        })}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="ql-card p-4 text-center">
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Score</p>
+          <p className="mt-1 font-display text-2xl font-extrabold tabular">{formatNumber(score)}</p>
+        </div>
+        <div className="ql-card p-4 text-center">
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Rank</p>
+          <p className="mt-1 font-display text-2xl font-extrabold tabular">
+            {rank ? ordinal(rank) : '–'}
+            <span className="ml-1 text-sm font-medium text-muted-foreground">of {Math.max(q.players.length, 1)}</span>
+          </p>
+        </div>
       </div>
 
-      {hasVoted && (
-        <Card className="backdrop-blur-sm bg-green-500/20 border-green-400/50">
-          <CardContent className="pt-4">
-            <div className="text-center text-white">
-              <CheckCircle className="w-8 h-8 mx-auto mb-2 text-green-300" />
-              <p className="font-medium">Vote submitted!</p>
-              <p className="text-sm text-green-200">You selected: {selectedOption}</p>
+      {results && options.length > 0 && (
+        <section className="space-y-3" aria-label="Answer breakdown">
+          <ResultsBars options={options} counts={results.counts} correct={results.correct} myAnswer={res?.answer ?? q.myAnswer} />
+          {results.explanation && (
+            <div className="flex gap-3 rounded-2xl border border-primary/30 bg-primary/5 p-4 text-sm">
+              <Lightbulb className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+              <p>{results.explanation}</p>
             </div>
-          </CardContent>
-        </Card>
+          )}
+        </section>
       )}
 
-      {/* My Stats */}
-      <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-        <CardContent className="pt-4">
-          <div className="flex items-center justify-center space-x-6 text-white">
-            <div className="text-center">
-              <div className="text-xl font-bold">{myScore}</div>
-              <div className="text-xs text-purple-200">Your Score</div>
-            </div>
-            <div className="text-center">
-              <div className="text-xl font-bold">#{myRank}</div>
-              <div className="text-xs text-purple-200">Your Rank</div>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-
-  const renderResults = () => (
-    <div className="space-y-6">
-      {/* Question and Results */}
-      <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-        <CardHeader>
-          <CardTitle className="text-lg text-white text-center mb-4">
-            {state.question}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {state.options?.map((option, index) => {
-            const votes = state.results?.[option] || 0;
-            const isCorrect = option === state.correct_answer;
-            const isMyChoice = option === selectedOption;
-            const maxVotes = Math.max(...Object.values(state.results || {}));
-            const percentage = maxVotes > 0 ? (votes / maxVotes) * 100 : 0;
-            
-            return (
-              <div key={index} className="space-y-2">
-                <div className="flex justify-between items-center">
-                  <span className={`font-medium text-sm ${
-                    isCorrect ? 'text-green-300' : 
-                    isMyChoice ? 'text-yellow-300' : 'text-white'
-                  }`}>
-                    {option} 
-                    {isCorrect && ' ✓'}
-                    {isMyChoice && !isCorrect && ' (your choice)'}
-                  </span>
-                  <span className="text-white text-sm">{votes}</span>
-                </div>
-                <div className="w-full bg-white/20 rounded-full h-2">
-                  <div 
-                    className={`h-2 rounded-full transition-all duration-1000 ${
-                      isCorrect 
-                        ? 'bg-gradient-to-r from-green-400 to-green-500'
-                        : isMyChoice
-                          ? 'bg-gradient-to-r from-yellow-400 to-yellow-500'
-                          : 'bg-gradient-to-r from-blue-400 to-blue-500'
-                    }`}
-                    style={{ width: `${percentage}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </CardContent>
-      </Card>
-
-      {/* My Performance */}
-      <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-        <CardContent className="pt-4">
-          <div className="text-center">
-            <div className={`text-3xl font-bold mb-2 ${
-              selectedOption === state.correct_answer ? 'text-green-300' : 'text-orange-300'
-            }`}>
-              {selectedOption === state.correct_answer ? '🎉 Correct!' : '❌ Incorrect'}
-            </div>
-            <div className="flex items-center justify-center space-x-6 text-white">
-              <div className="text-center">
-                <div className="text-xl font-bold">{myScore}</div>
-                <div className="text-sm text-purple-200">Your Score</div>
-              </div>
-              <div className="text-center">
-                <div className="text-xl font-bold">#{myRank}</div>
-                <div className="text-sm text-purple-200">Your Rank</div>
-              </div>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Top 3 Leaderboard */}
-      {state.scores && (
-        <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-          <CardHeader>
-            <CardTitle className="text-white text-center flex items-center justify-center">
-              <Trophy className="w-5 h-5 mr-2" />
-              Top Players
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2">
-              {Object.entries(state.scores)
-                .sort(([,a], [,b]) => b.score - a.score)
-                .slice(0, 3)
-                .map(([player, { score }], index) => (
-                  <div key={player} className={`flex items-center justify-between p-3 rounded-lg ${
-                    player === nickname ? 'bg-yellow-500/30 border border-yellow-400' : 'bg-white/20'
-                  }`}>
-                    <div className="flex items-center space-x-3">
-                      <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
-                        index === 0 ? 'bg-yellow-500 text-yellow-900' :
-                        index === 1 ? 'bg-gray-400 text-gray-900' :
-                        'bg-orange-600 text-white'
-                      }`}>
-                        {index + 1}
-                      </div>
-                      <span className={`font-medium ${player === nickname ? 'text-yellow-200' : 'text-white'}`}>
-                        {player === nickname ? 'You' : player}
-                      </span>
-                    </div>
-                    <span className={`font-bold ${player === nickname ? 'text-yellow-200' : 'text-white'}`}>
-                      {score}
-                    </span>
-                  </div>
-                ))}
-            </div>
-          </CardContent>
-        </Card>
+      {q.leaderboard.length > 0 && (
+        <section className="ql-card p-4">
+          <h2 className="mb-3 text-lg font-bold">Top players</h2>
+          <Leaderboard entries={q.leaderboard} highlight={nickname} limit={3} />
+        </section>
       )}
+      <p className="pb-4 text-center text-sm text-muted-foreground">Next question soon…</p>
     </div>
   );
+}
 
-  const renderFinished = () => (
-    <div className="space-y-6 text-center">
-      <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-        <CardHeader>
-          <CardTitle className="text-2xl text-white mb-4">🎉 Quiz Complete! 🎉</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className={`text-4xl font-bold mb-4 ${
-            myRank === 1 ? 'text-yellow-300' :
-            myRank <= 3 ? 'text-green-300' :
-            'text-white'
-          }`}>
-            {myRank === 1 ? '🥇 You Won!' :
-             myRank === 2 ? '🥈 2nd Place!' :
-             myRank === 3 ? '🥉 3rd Place!' :
-             `#${myRank} Place`}
-          </div>
-          <div className="text-white mb-6">
-            <div className="text-3xl font-bold">{myScore} points</div>
-          </div>
-        </CardContent>
-      </Card>
+function Finished({ nickname, score, rank, entries, soundOn }: { nickname: string; score: number; rank: number | null; entries: Socket['leaderboard']; soundOn: boolean }) {
+  const top3 = rank !== null && rank <= 3;
+  useEffect(() => {
+    if (soundOn) playSound(top3 ? 'fanfare' : 'reveal');
+    if (top3) return celebrate();
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-      <Card className="backdrop-blur-sm bg-white/10 border-white/20">
-        <CardHeader>
-          <CardTitle className="text-white">Final Rankings</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="space-y-3">
-            {Object.entries(state.players)
-              .sort(([,a], [,b]) => b.score - a.score)
-              .map(([player, { score }], index) => (
-                <div key={player} className={`flex items-center justify-between p-3 rounded-lg ${
-                  player === nickname ? 'bg-yellow-500/30 border border-yellow-400' :
-                  index === 0 ? 'bg-gradient-to-r from-yellow-400/30 to-yellow-600/30' :
-                  index === 1 ? 'bg-gradient-to-r from-gray-300/30 to-gray-500/30' :
-                  index === 2 ? 'bg-gradient-to-r from-orange-400/30 to-orange-600/30' :
-                  'bg-white/20'
-                }`}>
-                  <div className="flex items-center space-x-3">
-                    <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold ${
-                      index === 0 ? 'bg-yellow-500 text-yellow-900' :
-                      index === 1 ? 'bg-gray-400 text-gray-900' :
-                      index === 2 ? 'bg-orange-600 text-white' :
-                      'bg-white/30 text-white'
-                    }`}>
-                      {index + 1}
-                    </div>
-                    <span className={`font-medium ${player === nickname ? 'text-yellow-200' : 'text-white'}`}>
-                      {player === nickname ? 'You' : player}
-                    </span>
-                    {index < 3 && (
-                      <span className="text-xl">
-                        {index === 0 ? '🥇' : index === 1 ? '🥈' : '🥉'}
-                      </span>
-                    )}
-                  </div>
-                  <span className={`font-bold ${player === nickname ? 'text-yellow-200' : 'text-white'}`}>
-                    {score}
-                  </span>
-                </div>
-              ))}
-          </div>
-        </CardContent>
-      </Card>
-
-      <div className="text-center">
-        <Button 
-          onClick={() => window.location.href = '/'}
-          className="bg-gradient-to-r from-green-500 to-blue-500 hover:from-green-600 hover:to-blue-600 text-white font-semibold py-3 px-6 rounded-xl"
-        >
-          🏠 Go Home
+  return (
+    <div className="space-y-8 py-4 text-center animate-rise">
+      <div>
+        <p className="text-sm font-semibold uppercase tracking-widest text-primary">Game over</p>
+        <h1 className="mt-2 text-4xl font-extrabold sm:text-5xl">
+          {rank === 1 ? 'You won!' : top3 ? `You placed ${ordinal(rank!)}!` : rank ? `You finished ${ordinal(rank)}` : 'Thanks for playing!'}
+        </h1>
+        <p className="mt-3 font-display text-2xl font-bold tabular text-muted-foreground">{formatNumber(score)} points</p>
+      </div>
+      {entries.length > 0 && <Podium entries={entries} highlight={nickname} />}
+      {entries.length > 3 && (
+        <section className="ql-card p-4 text-left">
+          <h2 className="mb-3 text-lg font-bold">Final standings</h2>
+          <Leaderboard entries={entries} highlight={nickname} />
+        </section>
+      )}
+      <div className="flex flex-wrap justify-center gap-3 pb-6">
+        <Button asChild size="lg">
+          <Link to="/join">Join another game</Link>
+        </Button>
+        <Button asChild size="lg" variant="outline">
+          <Link to="/">
+            <Home /> Home
+          </Link>
         </Button>
       </div>
     </div>
   );
+}
 
-  return (
-    <div className="min-h-screen bg-gradient-to-br from-purple-600 via-blue-600 to-indigo-700 py-8 px-4">
-      <div className="max-w-2xl mx-auto">
-        <div className="mb-6 text-center">
-          <h1 className="text-2xl font-bold text-white mb-1">QuizLive</h1>
-          <p className="text-purple-100 text-sm">Hey {nickname}! Ready to play?</p>
-        </div>
-
-        {state.state === 'LOBBY' && renderLobby()}
-        {state.state === 'QUESTION' && renderQuestion()}
-        {state.state === 'RESULTS' && renderResults()}
-        {state.state === 'FINISHED' && renderFinished()}
-      </div>
-    </div>
-  );
-};
-
-export default AudienceView;
+export default Player;

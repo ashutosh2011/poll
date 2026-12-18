@@ -27,3 +27,5 @@ Thumbs.db
 *.db
 *.sqlite
 *.sqlite3 
+# Tests
+.pytest_cache/

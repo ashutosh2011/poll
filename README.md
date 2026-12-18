@@ -1,293 +1,165 @@
-# Real-Time Quiz Application
+# Quiz Live
 
-A modern, real-time quiz application built with a decoupled architecture featuring both a Python FastAPI backend and a React TypeScript frontend. This application provides a Kahoot-like experience where presenters can create and host interactive quizzes while audiences participate in real-time from their devices.
+Quiz Live is a real-time, Kahoot-style quiz app. A host builds a quiz (by hand, from a saved question bank, from a spreadsheet, or with AI), shows it on a big screen, and players join from their phones with a four-letter code. Answers, results and the leaderboard update live over WebSockets.
 
-## 🚀 Features
+- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS and shadcn/ui, deployed on Vercel (project root `frontend/`).
+- **AI generation:** a Vercel serverless function (`frontend/api/generate.ts`) that works with no API key at all.
+- **Backend:** FastAPI with WebSockets, deployed on Render. Live games are held in memory.
+- **Database (optional):** MongoDB for the question bank and quiz history.
 
-### Core Functionality
-- **Dynamic Quiz Creation**: Create quizzes with multiple questions and four options each
-- **Real-Time Interaction**: WebSocket-based communication for instant updates
-- **Presenter & Audience Roles**: Separate interfaces for quiz hosts and participants
-- **Session Management**: Join quizzes using unique 4-letter session codes
-- **Live Scoring**: Points awarded for correct answers with time-based bonuses
-- **Real-Time Leaderboard**: Live ranking of participants during quizzes
+## Features
 
-### Advanced Features
-- **Question Bank**: Save and reuse questions across multiple quizzes
-- **Quiz History & Analytics**: Detailed analytics stored in MongoDB
-- **Live Result Visualization**: Real-time charts showing vote distribution
-- **Timer System**: Configurable countdown timers for each question
-- **Player Management**: Track connected participants and their responses
+**Hosting**
+- Create a quiz from manual questions, the question bank, a CSV/Excel import, or AI-generated drafts that you can edit before starting.
+- Per-question explanations, shown to everyone when the answer is revealed.
+- Configurable timer (5 to 300 seconds). A question closes early once every player has answered.
+- Host controls are protected: creating a quiz returns a secret presenter key, and only a connection that presents it can start or advance the game. The key stays in the host's browser; a private presenter link lets a second device (for example the host's phone) control the same game.
+- Quiz history with per-question breakdowns and per-player answers, exportable as CSV.
 
-## 🏗️ Architecture
+**Playing**
+- Join with a code and a nickname; nicknames are unique per game (case-insensitive).
+- Faster correct answers score more (500 to 1000 points). Answer streaks are tracked.
+- A refresh or a dropped connection rejoins automatically with the same nickname and score.
+- Scores stay hidden while a question is open, so the board never gives away who answered correctly.
 
-### Backend (Python/FastAPI)
-- **FastAPI**: Modern, fast web framework for building APIs
-- **WebSockets**: Real-time bidirectional communication
-- **Storage Adapter Pattern**: Swappable storage backends (Memory/Redis/MongoDB)
-- **Modular Design**: Clean separation of concerns across modules
+**AI question generation**
+- Generate 1 to 20 questions from a topic or from pasted text (up to about 12,000 characters), with a difficulty level and language.
+- Provider chain, tried in order, using whichever providers are configured: Groq, Google Gemini and OpenRouter (all have free tiers), Vercel AI Gateway (opt-in), then Pollinations (token). Set at least one; Groq or Gemini free keys are the simplest. With none set, the AI tab explains that generation is off and everything else keeps working.
+- Output is validated and repaired: exactly four distinct options, a valid correct answer, capped lengths, and shuffled option order so the answer isn't always in the same position. Keys stay on the server and are never sent to the browser.
 
-### Frontend (React/TypeScript)
-- **React 18**: Modern React with hooks and functional components
-- **TypeScript**: Type-safe development
-- **Vite**: Fast build tool and development server
-- **Tailwind CSS**: Utility-first CSS framework
-- **Shadcn/ui**: Beautiful, accessible UI components
-- **React Router**: Client-side routing
+**Reliability**
+- The Render free tier sleeps when idle. The frontend detects a cold start, shows a "waking up" state, and keeps retrying with backoff while the tab is visible.
+- The backend works without MongoDB: live games run normally and the bank and history endpoints return a clear JSON error instead of failing.
+- Finished or abandoned games are removed from memory after a few idle hours.
 
-### Database
-- **MongoDB**: Document database for quiz history and analytics
-- **Docker Support**: Easy containerized deployment
-
-## 📁 Project Structure
+## Project structure
 
 ```
-polls/
-├── backend/                 # Python FastAPI backend
-│   ├── main.py             # Application entry point
-│   ├── routing.py          # API routes and WebSocket handlers
-│   ├── event_handler.py    # Business logic for quiz events
-│   ├── connection.py       # WebSocket connection management
-│   ├── storage.py          # Storage adapter pattern implementation
-│   ├── quiz_history.py     # MongoDB integration for analytics
-│   ├── utils.py            # Helper functions
-│   ├── templates/          # HTML templates (legacy)
-│   ├── static/             # Static assets
-│   └── requirements.txt    # Python dependencies
-├── frontend/               # React TypeScript frontend
-│   ├── src/
-│   │   ├── components/     # Reusable UI components
-│   │   ├── pages/          # Page components
-│   │   ├── hooks/          # Custom React hooks
-│   │   ├── lib/            # Utility libraries
-│   │   └── App.tsx         # Main application component
-│   ├── package.json        # Node.js dependencies
-│   └── vite.config.ts      # Vite configuration
-├── frontend_basic/         # Legacy vanilla JS frontend
-├── docker-compose.yml      # MongoDB container setup
-└── README.md              # This file
+backend/                FastAPI app
+  main.py               App setup, CORS, session sweeper
+  routing.py            HTTP endpoints and the WebSocket route
+  event_handler.py      Game logic: joins, votes, scoring, streaks, timers, broadcasts
+  connection.py         WebSocket connection manager
+  storage.py            Session storage interface (in-memory implementation)
+  question_bank.py      Question bank (MongoDB)
+  quiz_history.py       Quiz history (MongoDB)
+  database.py           MongoDB configuration (optional)
+  templates/, static/   Minimal server-rendered fallback UI
+  tests/                pytest suite (no MongoDB needed)
+frontend/               Vite + React app (Vercel project root)
+  api/generate.ts       AI question generation (Vercel function)
+  src/hooks/            useQuizSocket, useBackendStatus, useCountdown
+  src/lib/              API client and quiz helpers
+  src/pages/, src/components/
+docker-compose.yml      Local MongoDB
 ```
 
-## 🛠️ Setup Instructions
+## Running locally
 
-### Prerequisites
-- Node.js 18+ and npm/yarn
-- Python 3.8+
-- Docker (optional, for MongoDB)
+### Backend
 
-### Backend Setup
-
-1. **Navigate to backend directory**:
-   ```bash
-   cd backend
-   ```
-
-2. **Create virtual environment**:
-   ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
-   ```
-
-3. **Install dependencies**:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Set up MongoDB** (choose one option):
-
-   **Option A: Using Docker (Recommended)**
-   ```bash
-   # From project root
-   docker-compose up -d mongodb
-   ```
-
-   **Option B: Local MongoDB**
-   ```bash
-   # macOS
-   brew install mongodb-community
-   brew services start mongodb-community
-   
-   # Ubuntu
-   sudo apt-get install mongodb
-   sudo systemctl start mongodb
-   
-   # Windows: Download from https://www.mongodb.com/try/download/community
-   ```
-
-5. **Run the backend server**:
-   ```bash
-   uvicorn main:app --reload --host 0.0.0.0 --port 8000
-   ```
-
-### Frontend Setup
-
-1. **Navigate to frontend directory**:
-   ```bash
-   cd frontend
-   ```
-
-2. **Install dependencies**:
-   ```bash
-   npm install
-   # or
-   yarn install
-   ```
-
-3. **Start development server**:
-   ```bash
-   npm run dev
-   # or
-   yarn dev
-   ```
-
-4. **Access the application**:
-   - Frontend: http://localhost:5173
-   - Backend API: http://localhost:8000
-
-## 🎯 Usage
-
-### For Presenters
-1. Navigate to the application
-2. Click "Create Quiz" to start a new session
-3. Add questions manually or select from your question bank
-4. Share the session code with your audience
-5. Start the quiz and control the flow
-6. View real-time results and leaderboards
-
-### For Audience
-1. Navigate to the application
-2. Enter the session code provided by the presenter
-3. Choose a nickname
-4. Wait for the quiz to begin
-5. Answer questions within the time limit
-6. View your ranking on the leaderboard
-
-## 🔧 Configuration
-
-### Environment Variables
-Create a `.env` file in the backend directory:
-
-```env
-# MongoDB Configuration
-MONGODB_URL=mongodb://localhost:27017
-MONGODB_DATABASE=quiz_app
-
-# Server Configuration
-HOST=0.0.0.0
-PORT=8000
-
-# Optional: Redis Configuration (for production)
-REDIS_URL=redis://localhost:6379
-```
-
-### Frontend Configuration
-The frontend is configured to connect to the backend API. Update the API base URL in `src/config.ts` if needed:
-
-```typescript
-export const API_BASE_URL = 'http://localhost:8000';
-```
-
-## 🚀 Deployment
-
-### Backend Deployment
-The backend can be deployed using various methods:
-
-**Using Docker**:
-```bash
-# Build the image
-docker build -t quiz-backend ./backend
-
-# Run the container
-docker run -p 8000:8000 quiz-backend
-```
-
-**Using Gunicorn (Production)**:
-```bash
-pip install gunicorn
-gunicorn main:app -w 4 -k uvicorn.workers.UvicornWorker
-```
-
-### Frontend Deployment
-Build the frontend for production:
-
-```bash
-cd frontend
-npm run build
-```
-
-The built files will be in the `dist/` directory, ready for deployment to any static hosting service.
-
-## 🧪 Testing
-
-### Backend Testing
 ```bash
 cd backend
-# Install test dependencies
-pip install pytest pytest-asyncio httpx
-
-# Run tests
-pytest
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp env.example .env          # optional: only needed for the bank and history
+uvicorn main:app --reload --port 8000
 ```
 
-### Frontend Testing
+API docs are at http://localhost:8000/docs.
+
+For a local MongoDB, choose credentials and start the container from the repository root:
+
+```bash
+export MONGO_ROOT_USERNAME=quizlive MONGO_ROOT_PASSWORD=change-me
+docker compose up -d mongodb
+# then in backend/.env:
+# MONGO_CONNECTION_STRING=mongodb://quizlive:change-me@localhost:27017/?authSource=admin
+```
+
+### Frontend
+
 ```bash
 cd frontend
-# Run tests
-npm test
-
-# Run linting
-npm run lint
+npm install
+echo "VITE_API_URL=http://localhost:8000" > .env
+npm run dev                  # http://localhost:8080
 ```
 
-## 📊 Analytics & History
+`/api/generate` is a Vercel function, so `vite dev` doesn't serve it. To try AI generation locally, run `npx vercel dev` in `frontend/` instead.
 
-The application automatically saves detailed analytics for completed quizzes:
+## Configuration
 
-- **Quiz Performance**: Success rates, average scores, completion times
-- **Question Analytics**: Difficulty analysis, response distribution
-- **Player Statistics**: Individual performance tracking
-- **Session Data**: Start/end times, participant counts
+### Vercel (frontend project, root `frontend/`)
 
-Access analytics at `/history` in the backend or through the frontend interface.
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `VITE_API_URL` | Yes | Backend URL, e.g. `https://your-backend.onrender.com`. Read at build time. |
+| `GROQ_API_KEY` | No | Use Groq (`llama-3.3-70b-versatile`) first. |
+| `GEMINI_API_KEY` | No | Use Google Gemini (flash models). |
+| `OPENROUTER_API_KEY` | No | Use OpenRouter free models. |
+| `GROQ_MODEL`, `GEMINI_MODEL`, `OPENROUTER_MODEL` | No | Override the default model for a provider. |
+| `AI_GATEWAY_API_KEY` | No | Use Vercel AI Gateway with this key. |
+| `ENABLE_AI_GATEWAY` | No | Set to `1` to use Vercel AI Gateway through the deployment's own OIDC token (no key; uses the team's AI Gateway credits). |
+| `AI_GATEWAY_MODEL` | No | Gateway model, default `google/gemini-2.5-flash-lite`. |
+| `POLLINATIONS_API_KEY` | No | Token for Pollinations (anonymous calls are refused). |
+| `DISABLE_POLLINATIONS` | No | Set to `1` to skip Pollinations even when a token is set. |
 
-## 🔌 API Documentation
+The AI keys are read only inside the serverless function. Don't prefix them with `VITE_`, which would expose them to the browser.
 
-Once the backend is running, visit:
-- **Interactive API Docs**: http://localhost:8000/docs
-- **ReDoc Documentation**: http://localhost:8000/redoc
+### Render (backend)
 
-## 🤝 Contributing
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `MONGO_CONNECTION_STRING` | No | Enables the question bank and quiz history. |
+| `DB_NAME`, `QUESTIONS_COLLECTION`, `QUIZ_HISTORY_COLLECTION` | No | Defaults: `PollsApp`, `questions`, `quiz_history`. |
+| `CORS_ORIGINS` | No | Comma-separated allowed origins. Default `*`. |
+| `MONGO_TLS_INSECURE` | No | `true` skips Atlas certificate verification. Only for hosts with a broken CA store. |
+| `SESSION_IDLE_TTL_SECONDS` | No | Remove games nobody is connected to after this long idle (default 7200). |
+| `SESSION_FINISHED_TTL_SECONDS` | No | Same, for finished games (default 1800). |
+| `SESSION_MAX_IDLE_SECONDS` | No | Remove any game idle this long (default 21600). |
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+Render start command, with `backend/` as the root directory: `uvicorn main:app --host 0.0.0.0 --port $PORT`.
 
-## 📝 License
+## Testing
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+```bash
+# Backend: full game flow over WebSockets, validation, history and cleanup (no MongoDB needed)
+cd backend && pip install -r requirements-dev.txt && python -m pytest -q
 
-## 🆘 Support
+# AI function: parsing, repair, validation and the provider chain, with fetch mocked
+cd frontend && npm run test:api
 
-If you encounter any issues:
+# Type checks and production build
+cd frontend && npm run typecheck && npm run build
+```
 
-1. Check the [Issues](https://github.com/your-repo/issues) page
-2. Review the backend logs for error messages
-3. Ensure all dependencies are properly installed
-4. Verify MongoDB is running and accessible
+## HTTP API
 
-## 🔮 Future Enhancements
+| Method and path | Description |
+| --- | --- |
+| `GET /api/health` | Liveness, protocol version, and whether the database is configured. |
+| `POST /api/create_quiz` | Form data: `quiz_name`, `timer`, `questions[]`, `options[]` (four per question), `correct_answer_q{n}`, `manual_tags[]`, `explanations[]`, `question_bank_ids[]`. With `Accept: application/json` it returns `{session_code, presenter_key}`. |
+| `GET /api/sessions/{code}` | Whether a game exists, its phase and player count. |
+| `GET /api/question-bank?tags=a,b` | List bank questions. |
+| `GET /api/question-bank/tags` | List tags. |
+| `POST /api/question-bank/add` | Add a question (form data). |
+| `POST /api/question-bank/delete/{hash}` | Delete a question. |
+| `POST /api/upload-questions` | Import a CSV or Excel file into the bank. |
+| `GET /api/download-template` | CSV template for imports. |
+| `GET /api/history?limit=20` | Recent completed quizzes. |
+| `GET /api/history/{id}` | One completed quiz. |
 
-- [ ] Redis integration for production storage
-- [ ] User authentication and account management
-- [ ] Advanced analytics dashboard
-- [ ] Quiz templates and sharing
-- [ ] Mobile app development
-- [ ] Real-time chat functionality
-- [ ] Quiz export/import features
-- [ ] Advanced question types (multiple choice, true/false, etc.)
+## WebSocket protocol
 
----
+Connect to `wss://<backend>/ws/{CODE}`. An unknown code closes with code `1008`.
 
-**Built with ❤️ using FastAPI, React, TypeScript, and MongoDB** 
+Client messages:
+
+- Player: `{"type":"join","nickname":"Ada","client_id":"<random id kept by the browser>"}`
+- Host: `{"type":"join","nickname":"Presenter","role":"presenter","presenter_key":"..."}`
+- `{"type":"vote","option":"<option text>"}`
+- Host only: `{"type":"start_quiz"}`, `show_results`, `next_question`, `end_quiz`.
+- `{"type":"ping"}` returns `{"type":"pong"}`.
+
+Every state change is broadcast with `state` (`LOBBY`, `QUESTION`, `RESULTS`, `FINISHED`), `players`, `audience_count`, the current question and options, `timer`, `time_remaining`, `answered_count`, and in `RESULTS` the vote counts, `correct_answer`, `explanation` and `scores`. Each connection also receives a `me` object with its own nickname, score, rank, streak and last answer. A refused join returns `{"type":"join_error","message":"...","code":"..."}`.

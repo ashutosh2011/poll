@@ -63,6 +63,10 @@
             
             ws.onmessage = function(event) {
                 const data = JSON.parse(event.data);
+                if (data.type === "join_error") {
+                    quizContainer.textContent = data.message;
+                    return;
+                }
                 updateUI(data);
             };
 

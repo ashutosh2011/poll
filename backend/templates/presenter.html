@@ -23,11 +23,24 @@
 
         ws.onopen = function() {
             // Identify this connection as the presenter
-            ws.send(JSON.stringify({ type: "join", nickname: "Presenter" }));
+            const params = new URLSearchParams(window.location.search);
+            let presenterKey = params.get("key");
+            if (presenterKey) {
+                sessionStorage.setItem(`ql:pk:${sessionCode}`, presenterKey);
+                history.replaceState(null, "", window.location.pathname);
+            } else {
+                presenterKey = sessionStorage.getItem(`ql:pk:${sessionCode}`);
+            }
+            ws.send(JSON.stringify({ type: "join", nickname: "Presenter", role: "presenter", presenter_key: presenterKey }));
         };
 
         ws.onmessage = function(event) {
             const data = JSON.parse(event.data);
+            if (data.type === "join_error") {
+                presenterContainer.textContent = data.message;
+                return;
+            }
+            if (data.type === "pong") return;
             updateUI(data);
         };
 

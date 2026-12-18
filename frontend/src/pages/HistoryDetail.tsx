@@ -1,407 +1,336 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ArrowLeft, CalendarDays, Check, Clock, Crown, Download, HelpCircle, RefreshCw, Repeat, SearchX, Target, Timer, Users, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { AppShell } from '@/components/layout/AppShell';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
-import { ArrowLeft, Trophy, Clock, Target, TrendingUp, Play } from 'lucide-react';
-import { toast } from '@/hooks/use-toast';
-import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart';
-import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
-import API_BASE_URL from '@/config';
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
+import { ReplayDialog } from '@/components/history/ReplayDialog';
+import { StatTile } from '@/components/history/StatTile';
+import { PlayerAvatar } from '@/components/quiz/PlayerAvatar';
+import { Podium } from '@/components/quiz/Podium';
+import { ResultsBars } from '@/components/quiz/ResultsBars';
+import { StatusScreen } from '@/components/quiz/StatusScreen';
+import { getHistory, historyToCsv } from '@/lib/api';
+import { errorMessage, formatDate, formatDuration, formatNumber } from '@/lib/ui-format';
+import { questionAccuracy, viewHistory, type HistoryView } from '@/lib/ui-history';
+import type { QuizHistoryItem } from '@/types/quiz';
+import { cn } from '@/lib/utils';
 
-interface QuizHistoryDetail {
-  _id: string;
-  quiz_name: string;
-  session_code: string;
-  start_time: string;
-  end_time: string;
-  questions: Array<{
-    question_text: string;
-    options: string[];
-    correct_answer: string;
-    player_answers: Array<{
-      nickname: string;
-      answer: string;
-      time_taken: number;
-      correct: boolean;
-      points_earned: number;
-    }>;
-    total_votes: Record<string, number>;
-  }>;
-  final_leaderboard: Record<string, number>;
-  total_players: number;
+function pct(v: number | null) {
+  return v === null ? '–' : `${Math.round(v * 100)}%`;
+}
+
+interface PlayerRow {
+  nickname: string;
+  rank: number;
+  score: number;
+  answered: number;
+  correct: number;
+  avgTime: number | null;
+}
+
+function playerRows(v: HistoryView): PlayerRow[] {
+  const map = new Map<string, { answered: number; correct: number; time: number }>();
+  v.questions.forEach((q) =>
+    q.player_answers.forEach((a) => {
+      const m = map.get(a.nickname) ?? { answered: 0, correct: 0, time: 0 };
+      m.answered++;
+      if (a.correct) m.correct++;
+      m.time += a.time_taken;
+      map.set(a.nickname, m);
+    }),
+  );
+  const names = new Set([...v.leaderboard.map((p) => p.nickname), ...map.keys()]);
+  const rows = Array.from(names).map((n) => {
+    const lb = v.leaderboard.find((p) => p.nickname === n);
+    const m = map.get(n);
+    return { nickname: n, rank: lb?.rank ?? 0, score: lb?.score ?? 0, answered: m?.answered ?? 0, correct: m?.correct ?? 0, avgTime: m && m.answered ? m.time / m.answered : null };
+  });
+  rows.sort((a, b) => b.score - a.score);
+  return rows.map((r, i) => ({ ...r, rank: r.rank || i + 1 }));
+}
+
+function ChartTip({ active, payload }: { active?: boolean; payload?: { payload: { label: string; text: string; accuracy: number; answers: number } }[] }) {
+  if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
+  return (
+    <div className="max-w-xs rounded-xl border bg-popover px-3 py-2 text-sm shadow-xl">
+      <p className="font-semibold">{d.label}</p>
+      <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{d.text}</p>
+      <p className="mt-1.5 font-display text-lg font-extrabold tabular">{d.accuracy}% correct</p>
+      <p className="text-xs text-muted-foreground tabular">{d.answers} answers</p>
+    </div>
+  );
 }
 
 const HistoryDetail = () => {
-  const { quizId } = useParams<{ quizId: string }>();
-  const navigate = useNavigate();
-  const [quiz, setQuiz] = useState<QuizHistoryDetail | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [replayDialogOpen, setReplayDialogOpen] = useState(false);
-  const [newQuizName, setNewQuizName] = useState('');
+  const { quizId = '' } = useParams<{ quizId: string }>();
+  const [item, setItem] = useState<QuizHistoryItem | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [replay, setReplay] = useState<HistoryView | null>(null);
 
-  const handleReplayQuiz = () => {
-    if (!quiz) return;
-    setNewQuizName(`${quiz.quiz_name} (Replay)`);
-    setReplayDialogOpen(true);
-  };
-
-  const handleConfirmReplay = () => {
-    if (!quiz || !newQuizName.trim()) {
-      toast({ title: "Error", description: "Please enter a quiz name", variant: "destructive" });
-      return;
-    }
-
-    // Convert history questions to create quiz format
-    const questions = quiz.questions.map(q => ({
-      text: q.question_text,
-      options: q.options,
-      correct_answer: q.correct_answer
-    }));
-
-    // Store the replay data in localStorage
-    localStorage.setItem('replayQuizData', JSON.stringify({
-      quizName: newQuizName.trim(),
-      questions: questions
-    }));
-
-    setReplayDialogOpen(false);
-    setNewQuizName('');
-    
-    // Navigate to create quiz page
-    navigate('/create');
-    
-    toast({ 
-      title: "Success!", 
-      description: `Quiz "${newQuizName}" questions loaded. You can now customize and create the quiz.` 
-    });
-  };
-
-  const fetchQuizDetail = async () => {
+  const load = async () => {
+    setLoading(true);
+    setError(null);
     try {
-      setIsLoading(true);
-      // For now, we'll use the history endpoint and filter by ID
-      // In a real implementation, there would be a dedicated endpoint
-      const response = await fetch(`${API_BASE_URL}/api/history`);
-      if (response.ok) {
-        const data = await response.json();
-        const foundQuiz = data.find((q: QuizHistoryDetail) => q._id === quizId);
-        if (foundQuiz) {
-          setQuiz(foundQuiz);
-        } else {
-          toast({ title: "Error", description: "Quiz not found", variant: "destructive" });
-          navigate('/history');
-        }
-      } else {
-        toast({ title: "Error", description: "Failed to fetch quiz details", variant: "destructive" });
-      }
-    } catch (error) {
-      console.error('Error fetching quiz detail:', error);
-      toast({ title: "Error", description: "Network error", variant: "destructive" });
+      setItem(await getHistory(quizId));
+    } catch (e) {
+      setError(errorMessage(e, 'Couldn’t load this game'));
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchQuizDetail();
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quizId]);
 
-  if (isLoading) {
+  const view = useMemo(() => (item ? viewHistory(item) : null), [item]);
+  const rows = useMemo(() => (view ? playerRows(view) : []), [view]);
+  const chartData = useMemo(
+    () =>
+      (view?.questions ?? []).map((q, i) => {
+        const acc = questionAccuracy(q);
+        const answers = q.player_answers.length || Object.values(q.total_votes).reduce((s, n) => s + (Number(n) || 0), 0);
+        return { label: `Q${i + 1}`, text: q.question_text, accuracy: acc === null ? 0 : Math.round(acc * 100), answers };
+      }),
+    [view],
+  );
+  const hardest = useMemo(() => {
+    if (!chartData.length) return null;
+    return chartData.reduce((m, d) => (d.answers && d.accuracy < m.accuracy ? d : m), chartData.find((d) => d.answers) ?? chartData[0]);
+  }, [chartData]);
+
+  const exportCsv = () => {
+    if (!item || !view) return;
+    try {
+      const csv = historyToCsv(item);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${view.name.replace(/[^\w-]+/g, '_').slice(0, 60) || 'quiz'}_${view.code || 'results'}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast.success('CSV downloaded');
+    } catch (e) {
+      toast.error('Export failed', { description: errorMessage(e) });
+    }
+  };
+
+  if (loading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
-          <p className="text-slate-600">Loading quiz details...</p>
+      <AppShell>
+        <div className="container max-w-6xl py-10" aria-busy>
+          <div className="ql-skeleton h-9 w-72" />
+          <div className="ql-skeleton mt-3 h-4 w-48" />
+          <div className="mt-8 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="ql-skeleton h-24" />
+            ))}
+          </div>
+          <div className="ql-skeleton mt-6 h-72" />
         </div>
-      </div>
+      </AppShell>
     );
   }
 
-  if (!quiz) {
+  if (error || !view) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 flex items-center justify-center">
-        <div className="text-center">
-          <h2 className="text-2xl font-bold text-slate-900 mb-2">Quiz Not Found</h2>
-          <Button onClick={() => navigate('/history')}>Back to History</Button>
-        </div>
-      </div>
+      <AppShell>
+        <StatusScreen
+          icon={<SearchX />}
+          tone="danger"
+          title={error ? 'Couldn’t load this game' : 'Game not found'}
+          description={error ?? 'It may have been removed, or the link is incomplete.'}
+        >
+          {error && (
+            <Button size="lg" onClick={() => void load()}>
+              <RefreshCw /> Try again
+            </Button>
+          )}
+          <Button asChild size="lg" variant="outline">
+            <Link to="/history">Back to history</Link>
+          </Button>
+        </StatusScreen>
+      </AppShell>
     );
   }
-
-  const leaderboardData = Object.entries(quiz.final_leaderboard)
-    .sort(([,a], [,b]) => b - a)
-    .map(([name, score], index) => ({ name, score, rank: index + 1 }));
-
-  const COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4'];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 py-8 px-4">
-      <div className="max-w-6xl mx-auto">
-        <div className="mb-8">
-          <Button 
-            variant="ghost" 
-            onClick={() => navigate('/history')}
-            className="text-slate-600 hover:text-slate-900 hover:bg-slate-100 mb-4"
-          >
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Back to History
-          </Button>
-          <div className="flex items-start justify-between">
-            <div>
-              <h1 className="text-4xl font-bold text-slate-900 mb-2">{quiz.quiz_name}</h1>
-              <p className="text-slate-600">Session: {quiz.session_code} • {quiz.total_players} participants</p>
-            </div>
-            <div className="flex items-center space-x-3">
-              <Button
-                variant="outline"
-                onClick={handleReplayQuiz}
-                className="border-blue-300 text-blue-700 hover:bg-blue-50"
-              >
-                <Play className="w-4 h-4 mr-2" />
-                Replay Quiz
-              </Button>
-              <div className="text-right">
-                <p className="text-sm text-slate-500">Completed</p>
-                <p className="font-semibold text-slate-900">
-                  {new Date(quiz.end_time).toLocaleDateString('en-US', {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit'
-                  })}
-                </p>
-              </div>
-            </div>
+    <AppShell>
+      <div className="container max-w-6xl py-8 sm:py-12">
+        <Button asChild variant="ghost" size="sm" className="-ml-2 mb-4 text-muted-foreground">
+          <Link to="/history">
+            <ArrowLeft /> All games
+          </Link>
+        </Button>
+
+        <div className="flex flex-wrap items-end justify-between gap-4 animate-rise">
+          <div className="min-w-0">
+            <h1 className="text-3xl font-extrabold [overflow-wrap:anywhere] sm:text-4xl">{view.name}</h1>
+            <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <CalendarDays className="h-4 w-4" /> {formatDate(view.end ?? view.start)}
+              </span>
+              {view.durationMs > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock className="h-4 w-4" /> {formatDuration(view.durationMs)}
+                </span>
+              )}
+              {view.code && <span className="ql-code rounded-md bg-secondary px-2 py-0.5 text-xs text-foreground">{view.code}</span>}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={exportCsv}>
+              <Download /> Export CSV
+            </Button>
+            <Button onClick={() => setReplay(view)} disabled={!view.questions.length}>
+              <Repeat /> Replay
+            </Button>
           </div>
         </div>
 
-        <div className="grid lg:grid-cols-3 gap-6 mb-8">
-          <Card className="bg-white border-slate-200">
-            <CardHeader className="flex flex-row items-center space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-slate-600">Total Questions</CardTitle>
-              <Target className="h-4 w-4 ml-auto text-slate-400" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-slate-900">{quiz.questions.length}</div>
-            </CardContent>
-          </Card>
-          
-          <Card className="bg-white border-slate-200">
-            <CardHeader className="flex flex-row items-center space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-slate-600">Participants</CardTitle>
-              <TrendingUp className="h-4 w-4 ml-auto text-slate-400" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-slate-900">{quiz.total_players}</div>
-            </CardContent>
-          </Card>
-          
-          <Card className="bg-white border-slate-200">
-            <CardHeader className="flex flex-row items-center space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-slate-600">Duration</CardTitle>
-              <Clock className="h-4 w-4 ml-auto text-slate-400" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-slate-900">
-                {Math.floor((new Date(quiz.end_time).getTime() - new Date(quiz.start_time).getTime()) / 60000)}m
-              </div>
-            </CardContent>
-          </Card>
+        <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatTile icon={Users} label="Players" value={formatNumber(view.totalPlayers)} />
+          <StatTile icon={HelpCircle} label="Questions" value={formatNumber(view.questions.length)} />
+          <StatTile icon={Target} label="Accuracy" value={pct(view.accuracy)} hint={`${formatNumber(view.totalAnswers)} answers`} />
+          <StatTile icon={Timer} label="Avg answer time" value={view.avgTime === null ? '–' : `${view.avgTime.toFixed(1)}s`} hint={hardest && hardest.answers ? `Hardest: ${hardest.label} (${hardest.accuracy}%)` : undefined} />
         </div>
 
-        <div className="grid lg:grid-cols-2 gap-6 mb-8">
-          <Card className="bg-white border-slate-200">
-            <CardHeader>
-              <CardTitle className="flex items-center text-slate-900">
-                <Trophy className="w-5 h-5 mr-2" />
-                Final Leaderboard
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-3">
-                {leaderboardData.map((player, index) => (
-                  <div key={player.name} className="flex items-center justify-between p-3 bg-slate-50 rounded-lg">
-                    <div className="flex items-center space-x-3">
-                      <span className="text-2xl">
-                        {index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `#${index + 1}`}
-                      </span>
-                      <span className="font-medium text-slate-900">{player.name}</span>
-                    </div>
-                    <span className="font-bold text-slate-900">{player.score}</span>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="bg-white border-slate-200">
-            <CardHeader>
-              <CardTitle className="text-slate-900">Score Distribution</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <ChartContainer
-                config={{
-                  score: {
-                    label: "Score",
-                    color: "#3b82f6",
-                  },
-                }}
-                className="h-[300px]"
-              >
+        <div className="mt-6 grid gap-6 lg:grid-cols-[1.5fr_1fr]">
+          <section className="ql-card p-5 sm:p-6" aria-labelledby="acc-h">
+            <h2 id="acc-h" className="text-lg font-bold">Accuracy by question</h2>
+            <p className="text-sm text-muted-foreground">Share of players who picked the correct answer.</p>
+            {chartData.length ? (
+              <div className="mt-5 h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={leaderboardData}>
-                    <XAxis dataKey="name" />
-                    <YAxis />
-                    <ChartTooltip content={<ChartTooltipContent />} />
-                    <Bar dataKey="score" fill="#3b82f6" />
+                  <BarChart data={chartData} margin={{ top: 8, right: 4, left: -18, bottom: 0 }} barCategoryGap="28%">
+                    <CartesianGrid vertical={false} stroke="hsl(var(--border))" strokeDasharray="0" />
+                    <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 12 }} interval={chartData.length > 14 ? 1 : 0} />
+                    <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tickFormatter={(v) => `${v}%`} tickLine={false} axisLine={false} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 12 }} />
+                    <Tooltip cursor={{ fill: 'hsl(var(--muted) / 0.6)' }} content={<ChartTip />} />
+                    <Bar dataKey="accuracy" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} maxBarSize={44} isAnimationActive={!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches} />
                   </BarChart>
                 </ResponsiveContainer>
-              </ChartContainer>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="space-y-6">
-          <h2 className="text-2xl font-bold text-slate-900">Question Analysis</h2>
-          {quiz.questions.map((question, index) => {
-            const voteData = Object.entries(question.total_votes).map(([option, votes]) => ({
-              name: option,
-              value: votes,
-              isCorrect: option === question.correct_answer
-            }));
-            const totalVotes = Object.values(question.total_votes).reduce((a, b) => a + b, 0);
-            const correctPercentage = question.total_votes[question.correct_answer] || 0;
-
-            return (
-              <Card key={index} className="bg-white border-slate-200">
-                <CardHeader>
-                  <CardTitle className="text-slate-900">
-                    Question {index + 1}: {question.question_text}
-                  </CardTitle>
-                  <div className="flex items-center space-x-4 text-sm text-slate-600">
-                    <span>Correct Answer: <strong>{question.correct_answer}</strong></span>
-                    <span>Accuracy: <strong>{Math.round((correctPercentage / totalVotes) * 100)}%</strong></span>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid md:grid-cols-2 gap-6">
-                    <div>
-                      <h4 className="font-medium text-slate-900 mb-3">Vote Distribution</h4>
-                      <ChartContainer
-                        config={{
-                          votes: {
-                            label: "Votes",
-                            color: "#3b82f6",
-                          },
-                        }}
-                        className="h-[200px]"
-                      >
-                        <ResponsiveContainer width="100%" height="100%">
-                          <PieChart>
-                            <Pie
-                              data={voteData}
-                              dataKey="value"
-                              nameKey="name"
-                              cx="50%"
-                              cy="50%"
-                              outerRadius={80}
-                              label={({ name, value }) => `${name}: ${value}`}
-                            >
-                              {voteData.map((entry, i) => (
-                                <Cell 
-                                  key={`cell-${i}`} 
-                                  fill={entry.isCorrect ? '#10b981' : COLORS[i % COLORS.length]} 
-                                />
-                              ))}
-                            </Pie>
-                            <ChartTooltip content={<ChartTooltipContent />} />
-                          </PieChart>
-                        </ResponsiveContainer>
-                      </ChartContainer>
-                    </div>
-                    <div>
-                      <h4 className="font-medium text-slate-900 mb-3">Answer Breakdown</h4>
-                      <div className="space-y-2">
-                        {question.options.map((option, optionIndex) => {
-                          const votes = question.total_votes[option] || 0;
-                          const percentage = totalVotes > 0 ? (votes / totalVotes) * 100 : 0;
-                          const isCorrect = option === question.correct_answer;
-                          
-                          return (
-                            <div key={optionIndex} className="space-y-1">
-                              <div className="flex justify-between text-sm">
-                                <span className={`${isCorrect ? 'font-semibold text-green-700' : 'text-slate-600'}`}>
-                                  {option} {isCorrect && '✓'}
-                                </span>
-                                <span className="text-slate-500">{votes} ({Math.round(percentage)}%)</span>
-                              </div>
-                              <div className="w-full bg-slate-200 rounded-full h-2">
-                                <div 
-                                  className={`h-2 rounded-full ${isCorrect ? 'bg-green-500' : 'bg-blue-500'}`}
-                                  style={{ width: `${percentage}%` }}
-                                ></div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      </div>
-
-      <Dialog open={replayDialogOpen} onOpenChange={setReplayDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-slate-900">Replay Quiz</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="quiz-name" className="text-slate-700">
-                Quiz Name
-              </Label>
-              <Input
-                id="quiz-name"
-                value={newQuizName}
-                onChange={(e) => setNewQuizName(e.target.value)}
-                placeholder="Enter a name for the new quiz"
-                className="bg-slate-50 border-slate-200 text-slate-900"
-              />
-            </div>
-            {quiz && (
-              <div className="text-sm text-slate-600 bg-slate-50 p-3 rounded-lg">
-                <p><strong>Original Quiz:</strong> {quiz.quiz_name}</p>
-                <p><strong>Questions:</strong> {quiz.questions.length}</p>
-                <p><strong>Previous Session:</strong> {quiz.session_code}</p>
               </div>
+            ) : (
+              <p className="py-12 text-center text-sm text-muted-foreground">No questions were recorded for this game.</p>
             )}
-            <div className="flex justify-end space-x-2">
-              <Button
-                variant="outline"
-                onClick={() => setReplayDialogOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={handleConfirmReplay}
-                disabled={!newQuizName.trim()}
-                className="bg-blue-600 hover:bg-blue-700"
-              >
-                Create Quiz
-              </Button>
+          </section>
+
+          <section className="ql-card p-5 sm:p-6" aria-labelledby="pod-h">
+            <h2 id="pod-h" className="mb-6 text-lg font-bold">Winners</h2>
+            {view.leaderboard.length ? <Podium entries={view.leaderboard} /> : <p className="py-12 text-center text-sm text-muted-foreground">Nobody played this game.</p>}
+          </section>
+        </div>
+
+        {rows.length > 0 && (
+          <section className="ql-card mt-6 overflow-hidden" aria-labelledby="players-h">
+            <h2 id="players-h" className="p-5 pb-3 text-lg font-bold sm:p-6 sm:pb-3">
+              Players
+            </h2>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[34rem] text-sm">
+                <thead>
+                  <tr className="border-y bg-muted/40 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <th scope="col" className="px-5 py-2.5 sm:px-6">Rank</th>
+                    <th scope="col" className="px-3 py-2.5">Player</th>
+                    <th scope="col" className="px-3 py-2.5 text-right">Score</th>
+                    <th scope="col" className="px-3 py-2.5 text-right">Correct</th>
+                    <th scope="col" className="px-3 py-2.5 text-right">Accuracy</th>
+                    <th scope="col" className="px-5 py-2.5 text-right sm:px-6">Avg time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.nickname} className="border-b last:border-0 hover:bg-muted/30">
+                      <td className="px-5 py-3 font-display font-extrabold tabular sm:px-6">{r.rank === 1 ? <Crown className="h-4 w-4 text-gold" aria-label="1st" /> : r.rank}</td>
+                      <td className="px-3 py-3">
+                        <span className="flex items-center gap-2.5">
+                          <PlayerAvatar name={r.nickname} size="sm" />
+                          <span className="font-semibold">{r.nickname}</span>
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right font-display font-bold tabular">{formatNumber(r.score)}</td>
+                      <td className="px-3 py-3 text-right tabular">
+                        {r.correct}/{view.questions.length}
+                      </td>
+                      <td className="px-3 py-3 text-right tabular">{r.answered ? pct(r.correct / r.answered) : '–'}</td>
+                      <td className="px-5 py-3 text-right tabular sm:px-6">{r.avgTime === null ? '–' : `${r.avgTime.toFixed(1)}s`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-    </div>
+          </section>
+        )}
+
+        {view.questions.length > 0 && (
+          <section className="mt-6" aria-labelledby="qs-h">
+            <h2 id="qs-h" className="mb-3 text-lg font-bold">
+              Question breakdown
+            </h2>
+            <Accordion type="multiple" className="space-y-2">
+              {view.questions.map((q, i) => {
+                const acc = questionAccuracy(q);
+                const counts: Record<string, number> = {};
+                q.options.forEach((o) => (counts[o] = Number(q.total_votes[o]) || q.player_answers.filter((a) => a.answer === o).length));
+                return (
+                  <AccordionItem key={i} value={`q${i}`} className="ql-card border px-4 sm:px-5">
+                    <AccordionTrigger className="gap-3 text-left hover:no-underline">
+                      <span className="flex min-w-0 flex-1 items-center gap-3">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 font-display text-sm font-extrabold text-primary">{i + 1}</span>
+                        <span className="min-w-0 flex-1 font-semibold [overflow-wrap:anywhere]">{q.question_text}</span>
+                        <span
+                          className={cn(
+                            'shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold tabular',
+                            acc === null ? 'bg-muted text-muted-foreground' : acc >= 0.7 ? 'bg-success/15 text-success' : acc >= 0.4 ? 'bg-warning/15 text-warning' : 'bg-destructive/15 text-destructive',
+                          )}
+                        >
+                          {pct(acc)}
+                        </span>
+                      </span>
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <div className="grid gap-5 pb-2 lg:grid-cols-[1.2fr_1fr]">
+                        <ResultsBars options={q.options} counts={counts} correct={q.correct_answer} />
+                        <div>
+                          <h3 className="mb-2 text-sm font-semibold text-muted-foreground">Answers</h3>
+                          {q.player_answers.length ? (
+                            <ul className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                              {[...q.player_answers]
+                                .sort((a, b) => b.points_earned - a.points_earned || a.time_taken - b.time_taken)
+                                .map((a) => (
+                                  <li key={a.nickname} className="flex items-center gap-2.5 rounded-lg bg-muted/40 px-2.5 py-1.5 text-sm">
+                                    {a.correct ? <Check className="h-4 w-4 shrink-0 text-success" strokeWidth={3} aria-label="correct" /> : <X className="h-4 w-4 shrink-0 text-destructive" strokeWidth={3} aria-label="incorrect" />}
+                                    <span className="min-w-0 flex-1 truncate font-medium">{a.nickname}</span>
+                                    <span className="hidden max-w-[8rem] truncate text-muted-foreground sm:inline">{a.answer}</span>
+                                    <span className="w-12 text-right text-xs text-muted-foreground tabular">{a.time_taken.toFixed(1)}s</span>
+                                    <span className="w-14 text-right font-semibold tabular">+{a.points_earned}</span>
+                                  </li>
+                                ))}
+                            </ul>
+                          ) : (
+                            <p className="text-sm text-muted-foreground">No answers recorded.</p>
+                          )}
+                        </div>
+                      </div>
+                    </AccordionContent>
+                  </AccordionItem>
+                );
+              })}
+            </Accordion>
+          </section>
+        )}
+      </div>
+      <ReplayDialog view={replay} onClose={() => setReplay(null)} />
+    </AppShell>
   );
 };
 
