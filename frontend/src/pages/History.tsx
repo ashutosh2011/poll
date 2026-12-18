@@ -1,331 +1,188 @@
-import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, BarChart3, CalendarDays, Crown, HelpCircle, History as HistoryIcon, Plus, RefreshCw, Repeat, Search, Target, Users } from 'lucide-react';
+import { AppShell } from '@/components/layout/AppShell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
-import { ArrowLeft, Search, Clock, Users, Trophy, Calendar, BarChart3, Play } from 'lucide-react';
-import { toast } from '@/hooks/use-toast';
-import API_BASE_URL from '@/config';
+import { ReplayDialog } from '@/components/history/ReplayDialog';
+import { StatTile } from '@/components/history/StatTile';
+import { listHistory } from '@/lib/api';
+import { errorMessage, formatDate, formatDuration, formatNumber, timeAgo } from '@/lib/ui-format';
+import { viewHistory, type HistoryView } from '@/lib/ui-history';
+import { cn } from '@/lib/utils';
 
-interface QuizHistoryItem {
-  _id: string;
-  quiz_name: string;
-  session_code: string;
-  start_time: string;
-  end_time: string;
-  questions: Array<{
-    question_text: string;
-    options: string[];
-    correct_answer: string;
-    player_answers: Array<{
-      nickname: string;
-      answer: string;
-      time_taken: number;
-      correct: boolean;
-      points_earned: number;
-    }>;
-    total_votes: Record<string, number>;
-  }>;
-  final_leaderboard: Record<string, number>;
-  total_players: number;
+function pct(v: number | null) {
+  return v === null ? '–' : `${Math.round(v * 100)}%`;
 }
 
 const History = () => {
-  const navigate = useNavigate();
-  const [quizzes, setQuizzes] = useState<QuizHistoryItem[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [isLoading, setIsLoading] = useState(true);
-  const [replayDialogOpen, setReplayDialogOpen] = useState(false);
-  const [selectedQuiz, setSelectedQuiz] = useState<QuizHistoryItem | null>(null);
-  const [newQuizName, setNewQuizName] = useState('');
+  const [items, setItems] = useState<HistoryView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [replay, setReplay] = useState<HistoryView | null>(null);
 
-  const filteredQuizzes = quizzes.filter(quiz => 
-    quiz.quiz_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    quiz.session_code.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  const handleReplayQuiz = (e: React.MouseEvent, quiz: QuizHistoryItem) => {
-    e.stopPropagation(); // Prevent card click
-    setSelectedQuiz(quiz);
-    setNewQuizName(`${quiz.quiz_name} (Replay)`);
-    setReplayDialogOpen(true);
-  };
-
-  const handleConfirmReplay = () => {
-    if (!selectedQuiz || !newQuizName.trim()) {
-      toast({ title: "Error", description: "Please enter a quiz name", variant: "destructive" });
-      return;
-    }
-
-    // Convert history questions to create quiz format
-    const questions = selectedQuiz.questions.map(q => ({
-      text: q.question_text,
-      options: q.options,
-      correct_answer: q.correct_answer
-    }));
-
-    // Store the replay data in localStorage
-    localStorage.setItem('replayQuizData', JSON.stringify({
-      quizName: newQuizName.trim(),
-      questions: questions
-    }));
-
-    setReplayDialogOpen(false);
-    setSelectedQuiz(null);
-    setNewQuizName('');
-    
-    // Navigate to create quiz page
-    navigate('/create');
-    
-    toast({ 
-      title: "Success!", 
-      description: `Quiz "${newQuizName}" questions loaded. You can now customize and create the quiz.` 
-    });
-  };
-
-  const fetchHistory = async () => {
+  const load = async () => {
+    setLoading(true);
+    setError(null);
     try {
-      setIsLoading(true);
-      const response = await fetch(`${API_BASE_URL}/api/history`);
-      if (response.ok) {
-        const data = await response.json();
-        setQuizzes(data);
-      } else {
-        toast({ title: "Error", description: "Failed to fetch quiz history", variant: "destructive" });
-      }
-    } catch (error) {
-      console.error('Error fetching history:', error);
-      toast({ title: "Error", description: "Network error while fetching history", variant: "destructive" });
+      const data = await listHistory(50);
+      setItems((data || []).map(viewHistory));
+    } catch (e) {
+      setError(errorMessage(e, 'Couldn’t load history'));
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchHistory();
+    void load();
   }, []);
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
+  const filtered = useMemo(() => {
+    const s = search.trim().toLowerCase();
+    if (!s) return items;
+    return items.filter((i) => i.name.toLowerCase().includes(s) || i.code.toLowerCase().includes(s) || i.leaderboard.some((p) => p.nickname.toLowerCase().includes(s)));
+  }, [items, search]);
 
-  const formatDuration = (startTime: string, endTime: string) => {
-    const start = new Date(startTime);
-    const end = new Date(endTime);
-    const durationMs = end.getTime() - start.getTime();
-    const minutes = Math.floor(durationMs / 60000);
-    const seconds = Math.floor((durationMs % 60000) / 1000);
-    return `${minutes}m ${seconds}s`;
-  };
-
-  const getTopPlayers = (leaderboard: Record<string, number>) => {
-    return Object.entries(leaderboard)
-      .sort(([,a], [,b]) => b - a)
-      .slice(0, 3);
-  };
+  const stats = useMemo(() => {
+    const players = items.reduce((s, i) => s + i.totalPlayers, 0);
+    const questions = items.reduce((s, i) => s + i.questions.length, 0);
+    const answers = items.reduce((s, i) => s + i.totalAnswers, 0);
+    const correct = items.reduce((s, i) => s + (i.accuracy ?? 0) * i.totalAnswers, 0);
+    return { games: items.length, players, questions, accuracy: answers ? correct / answers : null };
+  }, [items]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 py-8 px-4">
-      <div className="max-w-6xl mx-auto">
-        <div className="mb-8">
-          <Button 
-            variant="ghost" 
-            onClick={() => navigate('/')}
-            className="text-slate-600 hover:text-slate-900 hover:bg-slate-100 mb-4"
-          >
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Back to Home
-          </Button>
-          <h1 className="text-4xl font-bold text-slate-900 mb-2">Quiz History</h1>
-          <p className="text-slate-600">View and analyze your past quiz sessions</p>
-        </div>
-
-        <div className="mb-6">
-          <div className="relative max-w-md">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400 w-4 h-4" />
-            <Input
-              placeholder="Search by quiz name or session code..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 pl-10"
-            />
+    <AppShell>
+      <div className="container max-w-6xl py-8 sm:py-12">
+        <div className="flex flex-wrap items-end justify-between gap-4 animate-rise">
+          <div>
+            <h1 className="text-3xl font-extrabold sm:text-4xl">History</h1>
+            <p className="mt-1 text-muted-foreground">Every finished game with scores, answers and accuracy.</p>
+          </div>
+          <div className="flex gap-2">
+            <Button variant="ghost" size="icon" onClick={() => void load()} disabled={loading} aria-label="Refresh">
+              <RefreshCw className={loading ? 'animate-spin' : ''} />
+            </Button>
+            <Button asChild>
+              <Link to="/create">
+                <Plus /> New quiz
+              </Link>
+            </Button>
           </div>
         </div>
 
-        {isLoading ? (
-          <div className="text-center py-12">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
-            <p className="text-slate-600">Loading quiz history...</p>
-          </div>
-        ) : filteredQuizzes.length === 0 ? (
-          <Card className="bg-white border-slate-200">
-            <CardContent className="text-center py-12">
-              <BarChart3 className="w-16 h-16 mx-auto mb-4 text-slate-300" />
-              <h3 className="text-xl font-semibold text-slate-900 mb-2">
-                {searchTerm ? 'No quizzes found' : 'No quiz history yet'}
-              </h3>
-              <p className="text-slate-600 mb-6">
-                {searchTerm ? 'Try adjusting your search terms' : 'Your completed quizzes will appear here'}
-              </p>
-              {!searchTerm && (
-                <Button onClick={() => navigate('/create')} className="bg-blue-600 hover:bg-blue-700">
-                  Create Your First Quiz
-                </Button>
-              )}
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="grid gap-4">
-            {filteredQuizzes.map((quiz) => {
-              const topPlayers = getTopPlayers(quiz.final_leaderboard);
-              return (
-                <Card 
-                  key={quiz._id} 
-                  className="bg-white border-slate-200 hover:border-blue-300 hover:shadow-md transition-all cursor-pointer"
-                  onClick={() => navigate(`/history/${quiz._id}`)}
-                >
-                  <CardHeader className="pb-3">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <CardTitle className="text-slate-900 text-xl mb-1">
-                          {quiz.quiz_name}
-                        </CardTitle>
-                        <div className="flex items-center space-x-4 text-sm text-slate-500">
-                          <div className="flex items-center">
-                            <Calendar className="w-4 h-4 mr-1" />
-                            {formatDate(quiz.start_time)}
-                          </div>
-                          <div className="flex items-center">
-                            <Clock className="w-4 h-4 mr-1" />
-                            {formatDuration(quiz.start_time, quiz.end_time)}
-                          </div>
-                        </div>
+        <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatTile icon={HistoryIcon} label="Games" value={loading ? '…' : formatNumber(stats.games)} />
+          <StatTile icon={Users} label="Players" value={loading ? '…' : formatNumber(stats.players)} hint="across all games" />
+          <StatTile icon={HelpCircle} label="Questions" value={loading ? '…' : formatNumber(stats.questions)} hint="asked in total" />
+          <StatTile icon={Target} label="Accuracy" value={loading ? '…' : pct(stats.accuracy)} hint="of all answers were correct" />
+        </div>
+
+        <div className="relative mt-6">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by quiz name, code or player" className="pl-10" aria-label="Search history" />
+        </div>
+
+        <div className="mt-6">
+          {loading ? (
+            <ul className="grid gap-4 md:grid-cols-2" aria-label="Loading history">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <li key={i} className="ql-card p-5">
+                  <div className="ql-skeleton h-6 w-1/2" />
+                  <div className="ql-skeleton mt-3 h-4 w-1/3" />
+                  <div className="mt-5 grid grid-cols-3 gap-3">
+                    <div className="ql-skeleton h-12" />
+                    <div className="ql-skeleton h-12" />
+                    <div className="ql-skeleton h-12" />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : error ? (
+            <div className="ql-card p-10 text-center" role="alert">
+              <p className="font-display text-lg font-bold">Couldn’t load history</p>
+              <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+              <Button className="mt-5" onClick={() => void load()}>
+                <RefreshCw /> Try again
+              </Button>
+            </div>
+          ) : items.length === 0 ? (
+            <div className="ql-card p-12 text-center">
+              <BarChart3 className="mx-auto h-12 w-12 text-muted-foreground/50" />
+              <p className="mt-4 font-display text-xl font-bold">No games yet</p>
+              <p className="mt-1 text-sm text-muted-foreground">Finished games show up here with full analytics.</p>
+              <Button asChild className="mt-5">
+                <Link to="/create">Host your first quiz</Link>
+              </Button>
+            </div>
+          ) : filtered.length === 0 ? (
+            <p className="py-12 text-center text-sm text-muted-foreground">No games match “{search}”.</p>
+          ) : (
+            <ul className="grid gap-4 md:grid-cols-2">
+              {filtered.map((g, i) => {
+                const winner = g.leaderboard[0];
+                return (
+                  <li key={g.id || i} className="ql-card group relative flex flex-col p-5 transition-colors hover:border-primary/40 animate-rise" style={{ animationDelay: `${Math.min(i, 8) * 40}ms` }}>
+                    <div className="flex items-start gap-3">
+                      <div className="min-w-0 flex-1">
+                        <h2 className="truncate text-xl font-bold">
+                          <Link to={`/history/${g.id}`} className="after:absolute after:inset-0 focus-visible:outline-none">
+                            {g.name}
+                          </Link>
+                        </h2>
+                        <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+                          <span className="inline-flex items-center gap-1" title={formatDate(g.end ?? g.start)}>
+                            <CalendarDays className="h-3.5 w-3.5" /> {timeAgo(g.end ?? g.start) || formatDate(g.end ?? g.start)}
+                          </span>
+                          {g.code && <span className="ql-code text-xs">{g.code}</span>}
+                          {g.durationMs > 0 && <span>{formatDuration(g.durationMs)}</span>}
+                        </p>
                       </div>
-                      <div className="flex items-center space-x-2">
-                        <span className="px-3 py-1 bg-blue-100 text-blue-800 rounded-full text-sm font-medium">
-                          {quiz.session_code}
-                        </span>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => handleReplayQuiz(e, quiz)}
-                          className="border-blue-300 text-blue-700 hover:bg-blue-50"
-                        >
-                          <Play className="w-4 h-4 mr-1" />
-                          Replay
-                        </Button>
-                      </div>
+                      <ArrowRight className="mt-1 h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
                     </div>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="grid md:grid-cols-3 gap-4">
-                      <div className="flex items-center space-x-2">
-                        <div className="p-2 bg-slate-100 rounded-lg">
-                          <Users className="w-4 h-4 text-slate-600" />
+                    <dl className="mt-5 grid grid-cols-3 gap-2 text-center">
+                      {[
+                        { k: 'Players', v: formatNumber(g.totalPlayers) },
+                        { k: 'Questions', v: formatNumber(g.questions.length) },
+                        { k: 'Accuracy', v: pct(g.accuracy) },
+                      ].map((s) => (
+                        <div key={s.k} className="rounded-xl bg-muted/60 py-2.5">
+                          <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{s.k}</dt>
+                          <dd className="font-display text-xl font-extrabold tabular">{s.v}</dd>
                         </div>
-                        <div>
-                          <p className="text-sm text-slate-500">Participants</p>
-                          <p className="font-semibold text-slate-900">{quiz.total_players}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center space-x-2">
-                        <div className="p-2 bg-slate-100 rounded-lg">
-                          <BarChart3 className="w-4 h-4 text-slate-600" />
-                        </div>
-                        <div>
-                          <p className="text-sm text-slate-500">Questions</p>
-                          <p className="font-semibold text-slate-900">{quiz.questions.length}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center space-x-2">
-                        <div className="p-2 bg-slate-100 rounded-lg">
-                          <Trophy className="w-4 h-4 text-slate-600" />
-                        </div>
-                        <div>
-                          <p className="text-sm text-slate-500">Winner</p>
-                          <p className="font-semibold text-slate-900">
-                            {topPlayers[0] ? topPlayers[0][0] : 'N/A'}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                    
-                    {topPlayers.length > 0 && (
-                      <div className="mt-4 pt-4 border-t border-slate-100">
-                        <p className="text-sm text-slate-500 mb-2">Top Performers</p>
-                        <div className="flex space-x-4">
-                          {topPlayers.map(([name, score], index) => (
-                            <div key={name} className="flex items-center space-x-1">
-                              <span className="text-lg">
-                                {index === 0 ? '🥇' : index === 1 ? '🥈' : '🥉'}
-                              </span>
-                              <span className="text-sm font-medium text-slate-700">{name}</span>
-                              <span className="text-sm text-slate-500">({score})</span>
-                            </div>
-                          ))}
-                        </div>
+                      ))}
+                    </dl>
+                    {g.accuracy !== null && (
+                      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+                        <div className={cn('h-full rounded-full', g.accuracy >= 0.7 ? 'bg-success' : g.accuracy >= 0.4 ? 'bg-warning' : 'bg-destructive')} style={{ width: `${g.accuracy * 100}%` }} />
                       </div>
                     )}
-                  </CardContent>
-                </Card>
-              );
-            })}
-          </div>
-        )}
+                    <div className="mt-4 flex items-center justify-between gap-2">
+                      <p className="min-w-0 truncate text-sm">
+                        {winner ? (
+                          <>
+                            <Crown className="mr-1 inline h-4 w-4 text-gold" />
+                            <span className="font-semibold">{winner.nickname}</span> <span className="text-muted-foreground tabular">· {formatNumber(winner.score)} pts</span>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">No players</span>
+                        )}
+                      </p>
+                      <Button variant="secondary" size="sm" className="relative z-10 shrink-0" onClick={() => setReplay(g)} disabled={!g.questions.length}>
+                        <Repeat /> Replay
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       </div>
-
-      <Dialog open={replayDialogOpen} onOpenChange={setReplayDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-slate-900">Replay Quiz</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="quiz-name" className="text-slate-700">
-                Quiz Name
-              </Label>
-              <Input
-                id="quiz-name"
-                value={newQuizName}
-                onChange={(e) => setNewQuizName(e.target.value)}
-                placeholder="Enter a name for the new quiz"
-                className="bg-slate-50 border-slate-200 text-slate-900"
-              />
-            </div>
-            {selectedQuiz && (
-              <div className="text-sm text-slate-600 bg-slate-50 p-3 rounded-lg">
-                <p><strong>Original Quiz:</strong> {selectedQuiz.quiz_name}</p>
-                <p><strong>Questions:</strong> {selectedQuiz.questions.length}</p>
-                <p><strong>Previous Session:</strong> {selectedQuiz.session_code}</p>
-              </div>
-            )}
-            <div className="flex justify-end space-x-2">
-              <Button
-                variant="outline"
-                onClick={() => setReplayDialogOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={handleConfirmReplay}
-                disabled={!newQuizName.trim()}
-                className="bg-blue-600 hover:bg-blue-700"
-              >
-                Create Quiz
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-    </div>
+      <ReplayDialog view={replay} onClose={() => setReplay(null)} />
+    </AppShell>
   );
 };
 

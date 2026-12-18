@@ -1,15 +1,14 @@
-#docker compose file for mongo db
-version: '3.8'
-
+# Local MongoDB for development.
+# Set MONGO_ROOT_USERNAME and MONGO_ROOT_PASSWORD in your shell or in a .env file next to this file.
 services:
   mongodb:
-    image: mongo:latest
+    image: mongo:7
     container_name: mongodb
     ports:
       - "27017:27017"
     environment:
-      - MONGO_INITDB_ROOT_USERNAME=ashunew28
-      - MONGO_INITDB_ROOT_PASSWORD=8EUcuNJMKkSAbmMA
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD}
     volumes:
       - mongodb_data:/data/db
 

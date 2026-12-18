@@ -1,80 +1,76 @@
 # storage.py
+"""Session storage behind a small async interface (swap MemoryStorage for Redis etc.)."""
 
 import asyncio
 from typing import Dict, List, Literal, Optional, Protocol, TypedDict
 
-# --- Data Structures ---
-# Using TypedDicts for structured data makes the code more readable,
-# self-documenting, and allows static analysis tools to catch bugs.
 
 class PlayerVote(TypedDict):
     answer: str
     time_taken: float  # seconds from question start
     points_earned: int
 
-class Player(TypedDict):
+
+class Player(TypedDict, total=False):
     nickname: str
     score: int
-    voted_question: int # The index of the last question the player voted on
-    votes: Dict[int, PlayerVote]  # Maps question index to vote details
-    online: bool  # Whether the player is currently connected
+    voted_question: int  # index of the last question the player voted on
+    votes: Dict[int, PlayerVote]  # question index -> vote details
+    online: bool
+    streak: int  # consecutive correct answers
+    best_streak: int
+    client_id: Optional[str]  # stable id from the client, used to take over a stale connection
 
-class Question(TypedDict):
+
+class Question(TypedDict, total=False):
     text: str
     options: List[str]
-    answers: Dict[str, int] # Maps option text to vote count
+    answers: Dict[str, int]  # option text -> vote count
     correct_answer: str
-    tags: List[str]  # List of tags/subjects for categorization
+    tags: List[str]
+    explanation: str
+
 
 QuizState = Literal["LOBBY", "QUESTION", "RESULTS", "FINISHED"]
 
-class QuizSession(TypedDict):
-    presenter: Optional[str] # player_id of the presenter
+
+class QuizSession(TypedDict, total=False):
+    presenter: Optional[str]  # player_id of the most recent presenter connection (legacy)
+    presenter_ids: List[str]  # all connections authenticated as presenter
+    presenter_key: Optional[str]
     state: QuizState
     current_question_index: int
     questions: List[Question]
-    players: Dict[str, Player] # Maps player_id to Player object
-    timer: int # Time limit in seconds for each question
-    question_start_time: float # Timestamp when the current question was started
-    quiz_name: str  # Name of the quiz
-    quiz_start_time: Optional[float]  # Timestamp when quiz was started
+    players: Dict[str, Player]  # player_id -> Player
+    timer: int  # seconds per question
+    question_start_time: float
+    question_seq: int  # increments every time a question starts (guards timer races)
+    quiz_name: str
+    quiz_start_time: Optional[float]
+    created_at: float
+    last_activity: float
+    history_saved: bool
 
-# --- The Storage Abstraction (Interface) ---
-# We use a Protocol to define the methods our storage classes must have.
-# This allows for "duck typing" and makes swapping backends easy.
-# The methods are async to support future I/O-bound backends (like Redis)
-# without changing the application logic that uses this interface.
 
 class QuizStorage(Protocol):
-    """Defines the interface for session storage."""
+    async def get_session(self, session_code: str) -> Optional[QuizSession]: ...
 
-    async def get_session(self, session_code: str) -> Optional[QuizSession]:
-        """Retrieves a session's data by its code."""
-        ...
+    async def save_session(self, session_code: str, data: QuizSession) -> None: ...
 
-    async def save_session(self, session_code: str, data: QuizSession) -> None:
-        """Saves a session's data."""
-        ...
+    async def session_exists(self, session_code: str) -> bool: ...
 
-    async def session_exists(self, session_code: str) -> bool:
-        """Checks if a session exists."""
-        ...
+    async def delete_session(self, session_code: str) -> None: ...
 
-# --- In-Memory Storage Implementation ---
-# This is our first implementation of the QuizStorage interface.
-# It uses a simple Python dictionary to store data. It's fast and
-# simple, but data is lost when the server restarts.
+    async def list_codes(self) -> List[str]: ...
+
 
 class MemoryStorage:
     """In-memory implementation of the QuizStorage protocol."""
 
     def __init__(self):
         self._sessions: Dict[str, QuizSession] = {}
-        print("Initialized MemoryStorage.")
 
     async def get_session(self, session_code: str) -> Optional[QuizSession]:
-        # We use a short asyncio.sleep(0) to simulate a non-blocking I/O call,
-        # which is good practice when adhering to an async interface.
         await asyncio.sleep(0)
         return self._sessions.get(session_code)
 
@@ -86,10 +82,13 @@ class MemoryStorage:
         await asyncio.sleep(0)
         return session_code in self._sessions
 
-# --- Global Storage Instance ---
-# The rest of our application will import this `storage` object.
-# To switch to Redis, you would simply change this one line:
-# storage: QuizStorage = RedisStorage()
-# ...and all other application code would work without modification.
+    async def delete_session(self, session_code: str) -> None:
+        await asyncio.sleep(0)
+        self._sessions.pop(session_code, None)
+
+    async def list_codes(self) -> List[str]:
+        await asyncio.sleep(0)
+        return list(self._sessions.keys())
+
 
 storage: QuizStorage = MemoryStorage()

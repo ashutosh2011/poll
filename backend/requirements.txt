@@ -1,12 +1,11 @@
 fastapi
-uvicorn
+uvicorn[standard]
 websockets
 python-multipart
 jinja2
-chartjs
-pymongo
 motor
+pymongo[srv]
 python-dotenv
 pandas
 openpyxl
-pymongo[srv]
+certifi
