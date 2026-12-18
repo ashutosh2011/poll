@@ -53,7 +53,7 @@ function PhoneMock() {
           </div>
         </div>
       </div>
-      <div className="absolute -right-6 top-20 hidden rounded-2xl border bg-card/95 px-3 py-2 text-xs shadow-xl backdrop-blur sm:block animate-float">
+      <div className="absolute -right-8 -top-6 hidden rounded-2xl border bg-card/95 px-3 py-2 text-xs shadow-xl backdrop-blur sm:block animate-float">
         <p className="font-semibold">+ 920 pts</p>
         <p className="text-muted-foreground">answered in 2.1s</p>
       </div>
