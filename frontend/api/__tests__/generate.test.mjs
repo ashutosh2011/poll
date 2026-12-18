@@ -107,15 +107,24 @@ await test('validateRequest clamps and rejects bad input', () => {
   assert.ok(t.text.length <= mod.LIMITS.maxTextChars);
 });
 
-await test('provider chain: keyless Pollinations by default', () => {
-  const providers = mod.buildProviders({});
-  assert.deepEqual(providers.map((p) => p.name), ['pollinations']);
-  const all = mod.buildProviders({ GROQ_API_KEY: 'g', GEMINI_API_KEY: 'k', OPENROUTER_API_KEY: 'o' });
-  assert.deepEqual([...new Set(all.map((p) => p.name))], ['groq', 'gemini', 'openrouter', 'pollinations']);
+await test('provider chain: only configured providers, gateway opt-in', () => {
+  assert.deepEqual(mod.buildProviders({}).map((p) => p.name), []);
+  assert.deepEqual(mod.buildProviders({ VERCEL_OIDC_TOKEN: 't' }).map((p) => p.name), []);
+  assert.deepEqual(mod.buildProviders({ VERCEL_OIDC_TOKEN: 't', ENABLE_AI_GATEWAY: '1' }).map((p) => p.name), ['vercel-ai-gateway']);
+  const all = mod.buildProviders({ GROQ_API_KEY: 'g', GEMINI_API_KEY: 'k', OPENROUTER_API_KEY: 'o', AI_GATEWAY_API_KEY: 'a', POLLINATIONS_API_KEY: 'p' });
+  assert.deepEqual([...new Set(all.map((p) => p.name))], ['groq', 'gemini', 'openrouter', 'vercel-ai-gateway', 'pollinations']);
+});
+
+await test('handler returns 503 when no provider is configured', async () => {
+  const res = fakeRes();
+  await mod.default({ method: 'GET', headers: { 'x-forwarded-for': '7.7.7.7' }, query: { mode: 'topic', topic: 'Space', count: '3' } }, res);
+  assert.equal(res.statusCode, 503, res.body);
+  assert.match(res.json.error, /not switched on/);
 });
 
 await test('handler POST falls back to the next provider and never leaks keys', async () => {
   process.env.GROQ_API_KEY = 'secret-groq-key';
+  process.env.POLLINATIONS_API_KEY = 'poll-token';
   const calls = [];
   globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), headers: init.headers, body: JSON.parse(init.body) });
@@ -131,12 +140,15 @@ await test('handler POST falls back to the next provider and never leaks keys', 
   assert.ok(!res.body.includes('secret-groq-key'));
   assert.equal(calls[0].headers.Authorization, 'Bearer secret-groq-key');
   assert.ok(calls[1].url.startsWith('https://text.pollinations.ai/openai'));
-  assert.equal(calls[1].headers.Authorization, undefined);
+  assert.equal(calls[1].headers.Authorization, 'Bearer poll-token');
+  assert.ok(!res.body.includes('poll-token'));
   assert.equal(calls[1].body.model, 'openai');
   delete process.env.GROQ_API_KEY;
+  delete process.env.POLLINATIONS_API_KEY;
 });
 
 await test('handler GET with query params, string bodies, and errors', async () => {
+  process.env.GROQ_API_KEY = 'g';
   globalThis.fetch = async () => openAiReply(JSON.stringify(sample));
   let res = fakeRes();
   await mod.default({ method: 'GET', url: '/api/generate?mode=topic&topic=Oceans&count=2', headers: { 'x-forwarded-for': '2.2.2.2' } }, res);
@@ -161,6 +173,7 @@ await test('handler GET with query params, string bodies, and errors', async () 
   await mod.default({ method: 'POST', headers: { 'x-forwarded-for': '2.2.2.5' }, body: { mode: 'topic', topic: 'x y z', count: 2 } }, res);
   assert.equal(res.statusCode, 502);
   assert.ok(!/stack|Error:/.test(res.body));
+  delete process.env.GROQ_API_KEY;
 });
 
 await test('Gemini replies are read from candidates', async () => {

@@ -2,7 +2,7 @@
  * POST /api/generate  (Vercel Node serverless function)
  *
  * Generates multiple-choice quiz questions with an LLM. Provider chain (server-side keys only):
- *   GROQ_API_KEY -> GEMINI_API_KEY -> OPENROUTER_API_KEY -> Pollinations (free, no key).
+ *   GROQ_API_KEY -> GEMINI_API_KEY -> OPENROUTER_API_KEY -> Vercel AI Gateway (opt-in) -> Pollinations (token).
  * Body (JSON) or query string: { mode: 'topic' | 'text', topic?, text?, count, difficulty, language? }
  * Response: { questions: DraftQuestion[], provider, model }  |  { error }
  *
@@ -474,13 +474,25 @@ export function buildProviders(env: Record<string, string | undefined>): Provide
       ),
     );
   }
-  if (env.DISABLE_POLLINATIONS !== '1') {
+  // Vercel AI Gateway: an explicit key, or the deployment's own OIDC token when ENABLE_AI_GATEWAY=1.
+  // Opt-in because it draws on the Vercel team's AI Gateway credits.
+  const gatewayKey = env.AI_GATEWAY_API_KEY?.trim() || (env.ENABLE_AI_GATEWAY === '1' ? env.VERCEL_OIDC_TOKEN?.trim() : '');
+  if (gatewayKey) {
+    providers.push(
+      openAiCompatible('vercel-ai-gateway', 'https://ai-gateway.vercel.sh/v1/chat/completions', env.AI_GATEWAY_MODEL || 'google/gemini-2.5-flash-lite', gatewayKey, {
+        temperature: 0.8,
+      }),
+    );
+  }
+  // Pollinations now needs a token for its OpenAI-compatible endpoint (anonymous calls get HTTP 402).
+  const pollinationsKey = env.POLLINATIONS_API_KEY?.trim();
+  if (pollinationsKey && env.DISABLE_POLLINATIONS !== '1') {
     providers.push(
       openAiCompatible(
         'pollinations',
         env.POLLINATIONS_URL || 'https://text.pollinations.ai/openai',
         env.POLLINATIONS_MODEL || 'openai',
-        env.POLLINATIONS_API_KEY?.trim() || null,
+        pollinationsKey,
         { private: true, seed: Math.floor(Math.random() * 1_000_000) },
       ),
     );
@@ -615,7 +627,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
     const input = method === 'POST' ? await readBody(req) : queryOf(req);
     const { truncated, ...request } = validateRequest(input);
-    const result = await generate(request, buildProviders(process.env));
+    const oidc = req.headers['x-vercel-oidc-token'];
+    const providers = buildProviders({ VERCEL_OIDC_TOKEN: typeof oidc === 'string' ? oidc : undefined, ...process.env });
+    if (!providers.length) {
+      throw new HttpError(503, 'AI generation is not switched on for this site yet. You can still write questions or use the question bank.');
+    }
+    const result = await generate(request, providers);
     send(res, 200, { ...result, ...(truncated ? { truncated: true } : {}) });
   } catch (err) {
     if (err instanceof HttpError) {

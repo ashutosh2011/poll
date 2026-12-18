@@ -24,7 +24,7 @@ Quiz Live is a real-time, Kahoot-style quiz app. A host builds a quiz (by hand, 
 
 **AI question generation**
 - Generate 1 to 20 questions from a topic or from pasted text (up to about 12,000 characters), with a difficulty level and language.
-- Provider chain, tried in order, using whichever keys are configured: Groq, Google Gemini, OpenRouter (free models), then Pollinations, which needs no key. With no keys set, generation still works through Pollinations.
+- Provider chain, tried in order, using whichever providers are configured: Groq, Google Gemini and OpenRouter (all have free tiers), Vercel AI Gateway (opt-in), then Pollinations (token). Set at least one; Groq or Gemini free keys are the simplest. With none set, the AI tab explains that generation is off and everything else keeps working.
 - Output is validated and repaired: exactly four distinct options, a valid correct answer, capped lengths, and shuffled option order so the answer isn't always in the same position. Keys stay on the server and are never sent to the browser.
 
 **Reliability**
@@ -99,8 +99,11 @@ npm run dev                  # http://localhost:8080
 | `GEMINI_API_KEY` | No | Use Google Gemini (flash models). |
 | `OPENROUTER_API_KEY` | No | Use OpenRouter free models. |
 | `GROQ_MODEL`, `GEMINI_MODEL`, `OPENROUTER_MODEL` | No | Override the default model for a provider. |
-| `POLLINATIONS_API_KEY` | No | Optional token for Pollinations (it works without one). |
-| `DISABLE_POLLINATIONS` | No | Set to `1` to turn off the keyless fallback. |
+| `AI_GATEWAY_API_KEY` | No | Use Vercel AI Gateway with this key. |
+| `ENABLE_AI_GATEWAY` | No | Set to `1` to use Vercel AI Gateway through the deployment's own OIDC token (no key; uses the team's AI Gateway credits). |
+| `AI_GATEWAY_MODEL` | No | Gateway model, default `google/gemini-2.5-flash-lite`. |
+| `POLLINATIONS_API_KEY` | No | Token for Pollinations (anonymous calls are refused). |
+| `DISABLE_POLLINATIONS` | No | Set to `1` to skip Pollinations even when a token is set. |
 
 The AI keys are read only inside the serverless function. Don't prefix them with `VITE_`, which would expose them to the browser.
 
