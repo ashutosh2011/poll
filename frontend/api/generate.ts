@@ -453,7 +453,7 @@ export function buildProviders(env: Record<string, string | undefined>): Provide
   const openrouter = env.OPENROUTER_API_KEY?.trim();
   if (groq) {
     providers.push(
-      openAiCompatible('groq', 'https://api.groq.com/openai/v1/chat/completions', env.GROQ_MODEL || 'llama-3.3-70b-versatile', groq, {
+      openAiCompatible('groq', 'https://api.groq.com/openai/v1/chat/completions', env.GROQ_MODEL || 'openai/gpt-oss-120b', groq, {
         temperature: 0.8,
       }),
     );

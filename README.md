@@ -95,7 +95,7 @@ npm run dev                  # http://localhost:8080
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `VITE_API_URL` | Yes | Backend URL, e.g. `https://your-backend.onrender.com`. Read at build time. |
-| `GROQ_API_KEY` | No | Use Groq (`llama-3.3-70b-versatile`) first. |
+| `GROQ_API_KEY` | No | Use Groq (`openai/gpt-oss-120b`, or `GROQ_MODEL`) first. |
 | `GEMINI_API_KEY` | No | Use Google Gemini (flash models). |
 | `OPENROUTER_API_KEY` | No | Use OpenRouter free models. |
 | `GROQ_MODEL`, `GEMINI_MODEL`, `OPENROUTER_MODEL` | No | Override the default model for a provider. |
